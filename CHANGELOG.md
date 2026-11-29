@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-29
+
+### Changed
+
+- Tell parents to handle new user messages first, answer questions directly when possible, and keep unrelated tasks separate from existing workers.
+- Limit worker messages to answers, corrections, task changes, and specific evidence requests. Keep existing work unchanged unless the user redirects it.
+- Require clear subagent prompts and messages with normal spacing, separate constraints and questions, and explicit conflict reporting before editing.
+
 ## [0.2.0] - 2026-11-10
 
 ### Added
@@ -146,7 +154,8 @@ All notable changes to this project are documented in this file.
 - Add asynchronous nested subagent control and direct-owner messaging.
 - Add the live subagent tree with usage and activity reporting.
 
-[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/alexjercan/pi-subagents/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/alexjercan/pi-subagents/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/alexjercan/pi-subagents/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/alexjercan/pi-subagents/compare/v0.1.9...v0.1.10
