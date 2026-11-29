@@ -76,8 +76,17 @@ export interface DelegationOperations {
   ): Promise<string>;
 }
 
+const TASK_ROUTING_GUIDANCE = [
+  "Handle each new user message in the parent first. Answer questions yourself when you have enough context.",
+  "Do not forward a user message merely because a worker is active.",
+  "Use subagent_message only to answer that child's question, correct its work, change its existing task, or request specific evidence it owns that you need for your answer.",
+  "For an unrelated task, do it yourself or create a separate child with a focused prompt. Do not forward the user's entire request when asking for evidence.",
+  "A new user request does not cancel or redirect existing work unless the user says so.",
+].join(" ");
+
 export const DELEGATION_GUIDANCE = [
   "You own subagents through the subagent_* tools.",
+  TASK_ROUTING_GUIDANCE,
   "subagent_create returns immediately; a child's report or question arrives when you end your turn or when you call subagent_wait.",
   "Never sleep, poll, or busy-wait for a child.",
   "Answer or resume a child with subagent_message; ask your own owner with subagent_ask or by ending your turn with the question.",
@@ -106,22 +115,28 @@ export const SUBAGENT_TOOLS: readonly ToolSpec[] = [
   spec(
     "subagent_create",
     "Subagent Create",
-    "Create a configured direct child and return immediately. Its report or question arrives when you end your turn or call subagent_wait. Never sleep or poll for a child.",
+    `Create a configured direct child and return immediately. Its report or question arrives when you end your turn or call subagent_wait. Never sleep or poll for a child. ${TASK_ROUTING_GUIDANCE}`,
     {
       id: {
         description: "Child identifier, unique among your direct children",
       },
       name: { description: "Configured agent kind" },
-      prompt: { description: "Initial prompt" },
+      prompt: {
+        description:
+          "Initial prompt. Write clear instructions with complete sentences and normal spacing, not compressed internal notes. Give one coherent task. Separate required changes, constraints, and open questions. Distinguish decisions from suggestions. Include speculative alternatives only when exploration is the task. If requirements conflict, ask the child to report the conflict before editing. Preserve exact identifiers, paths, and commands. Never remove spaces or grammar to save tokens.",
+      },
     },
   ),
   spec(
     "subagent_message",
     "Subagent Message",
-    "Send a message to a direct child: answer its question, steer it while it runs, or resume it when it is idle. Its next report arrives when you end your turn or call subagent_wait.",
+    `Send a message to a direct child: answer its question, steer it while it runs, or resume it when it is idle. Its next report arrives when you end your turn or call subagent_wait. ${TASK_ROUTING_GUIDANCE}`,
     {
       id: { description: "Direct child identifier" },
-      message: { description: "Answer, steering message, or resume prompt" },
+      message: {
+        description:
+          "Answer, steering message, or resume prompt. Write clear instructions with complete sentences and normal spacing, not compressed internal notes. Give one coherent task. Separate required changes, constraints, and open questions. Distinguish decisions from suggestions. Include speculative alternatives only when exploration is the task. If requirements conflict, ask the child to report the conflict before editing. Preserve exact identifiers, paths, and commands. Never remove spaces or grammar to save tokens.",
+      },
     },
   ),
   spec(

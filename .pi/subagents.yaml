@@ -119,7 +119,7 @@ agents:
       - review-sonnet
       - review-sol
     system: |
-        Implement a feature request and verify the result.
+      Implement a feature request and verify the result.
 
   worker-sol:
     description: Use openai-codex sol to implement a feature request and verify the result.
@@ -135,7 +135,7 @@ agents:
       - review-sonnet
       - review-sol
     system: |
-        Implement a feature request and verify the result.
+      Implement a feature request and verify the result.
 
   basic-worker-opus:
     description: Use claude opus to implement a small feature request and verify the result.
@@ -183,7 +183,7 @@ agents:
       - review-sonnet
       - review-sol
     system: |
-        Implement a feature request and verify the result.
+      Implement a feature request and verify the result.
 
   researcher-sonnet:
     description: Use claude sonnet to research a feature request and provide a report.
