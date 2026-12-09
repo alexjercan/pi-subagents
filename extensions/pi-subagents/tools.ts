@@ -80,7 +80,8 @@ const TASK_ROUTING_GUIDANCE = [
   "Handle each new user message in the parent first. Answer questions yourself when you have enough context.",
   "Do not forward a user message merely because a worker is active.",
   "Use subagent_message only to answer that child's question, correct its work, change its existing task, or request specific evidence it owns that you need for your answer.",
-  "For an unrelated task, do it yourself or create a separate child with a focused prompt. Do not forward the user's entire request when asking for evidence.",
+  "An idle child is not available for a new assignment. Resume it only for the task it already worked on, including feedback, requested revisions, or review of that work.",
+  "For a different task, do it yourself or create a separate child with a new ID and a focused prompt, even if an idle child has the right profile. If it is unclear whether this is the same task, do not reuse the child. Do not forward the user's entire request when asking for evidence.",
   "A new user request does not cancel or redirect existing work unless the user says so.",
 ].join(" ");
 
@@ -130,7 +131,7 @@ export const SUBAGENT_TOOLS: readonly ToolSpec[] = [
   spec(
     "subagent_message",
     "Subagent Message",
-    `Send a message to a direct child: answer its question, steer it while it runs, or resume it when it is idle. Its next report arrives when you end your turn or call subagent_wait. ${TASK_ROUTING_GUIDANCE}`,
+    `Send a message to a direct child: answer its question, steer it while it runs, or resume it when it is idle for the same task only. Its next report arrives when you end your turn or call subagent_wait. ${TASK_ROUTING_GUIDANCE}`,
     {
       id: { description: "Direct child identifier" },
       message: {
