@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
+### Changed
+
+- Tell parents to resume idle subagents only for their original task, including feedback, revisions, and review. Use a new child when delegating a different task.
+- Update the project's Sol reviewer and worker profiles to GPT-6.2 Sol.
+
 ## [0.2.1] - 2026-11-29
 
 ### Changed
@@ -154,7 +161,8 @@ All notable changes to this project are documented in this file.
 - Add asynchronous nested subagent control and direct-owner messaging.
 - Add the live subagent tree with usage and activity reporting.
 
-[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/alexjercan/pi-subagents/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/alexjercan/pi-subagents/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/alexjercan/pi-subagents/compare/v0.1.11...v0.2.0
 [0.1.11]: https://github.com/alexjercan/pi-subagents/compare/v0.1.10...v0.1.11
