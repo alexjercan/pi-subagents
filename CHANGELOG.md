@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Changed
+
+- Replace named agent profiles with a model catalog. A trusted project catalog replaces the user catalog when present.
+- Require harness, model, thinking, caller-supplied ID, and prompt for each create call. `subagent_list` now returns `models` instead of `kinds`.
+- Let children delegate to any model in the active catalog, while preserving direct-child ownership.
+
+This release breaks compatibility with named-profile YAML files and create calls that use profile names.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
@@ -171,7 +181,8 @@ All notable changes to this project are documented in this file.
 - Add asynchronous nested subagent control and direct-owner messaging.
 - Add the live subagent tree with usage and activity reporting.
 
-[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/alexjercan/pi-subagents/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/alexjercan/pi-subagents/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/alexjercan/pi-subagents/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/alexjercan/pi-subagents/compare/v0.2.0...v0.2.1
