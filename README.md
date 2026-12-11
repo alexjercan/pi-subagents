@@ -1,7 +1,7 @@
 # pi-subagents
 
-A Pi extension that runs observable, controllable sub-agents on the Pi and
-Claude Code harnesses. The root Pi session shows a live tree of every run:
+A Pi extension that runs observable, controllable sub-agents on the Pi,
+Claude Code, and agy harnesses. The root Pi session shows a live tree of every run:
 harness, model, thinking level, elapsed time, usage, and recent activity.
 
 ## Quickstart
@@ -17,14 +17,16 @@ same name. `examples/subagents.yaml` defines `scout`, `pi-scout`, `research`,
 
 ## Tools
 
-The root Pi session, Pi children, and Claude children see one tool contract
-with bare names and identical schemas.
+The root Pi session and delegating children use the same subagent tool
+schemas. agy prefixes the tool names with `mcp_pi_subagents_`.
 
 - `subagent_create(id, name, prompt)` starts a direct child from a configured
   kind and returns at once. The `id` is unique among the caller's direct
   children.
-- `subagent_message(id, message)` answers a waiting child's question, steers a
-  running child, or resumes an idle child with a new prompt.
+- `subagent_message(id, message)` answers a waiting child's question, sends a
+  message to a running child, or resumes an idle child with a new prompt.
+  For a running agy child, the message queues for the next turn. It does not
+  steer the active turn.
 - `subagent_wait(ids?)` blocks without a time limit until a direct child in
   `ids` (default all) becomes idle, waiting, stopped, or failed, then returns
   those notices. Progress keepalives run every 30 seconds.
@@ -56,7 +58,8 @@ registered there; a root child's question wakes the root model instead.
 
 An idle run keeps its run id, grant, and session. `subagent_message` on an idle
 run respawns the harness with its session: Claude with `--resume <runId>`, Pi
-with `--session-id <runId> --session-dir <dir>`. The next report arrives the
+with `--session-id <runId> --session-dir <dir>`, and agy with ACP
+`session/resume` and the exact agy session ID. The next report arrives the
 same way as the first. Messages to stopped and failed runs are rejected.
 
 ## Sessions
@@ -68,8 +71,9 @@ Every run has a session that survives idle periods and can be inspected:
 - Pi: `~/.pi/agent/subagents/<encoded cwd>/`, where the encoded cwd replaces
   every character outside `A-Za-z0-9._-` with `-`. The session file name ends
   with `_<runId>.jsonl`.
+- agy: an opaque, server-issued ACP session ID distinct from the run ID.
 
-`/subagent-show` prints the session path of a root run.
+`/subagent-show` prints the session path or ID of a root run.
 
 ## Transports
 
@@ -86,6 +90,17 @@ runtime's HTTP MCP host with a per-run Bearer grant. Every Pi child carries
 `PI_SUBAGENTS_RUN_ID`, and the root extension skips its runtime, tools, and
 commands when that variable is set.
 
+agy children use ACP over stdio. Delegating children receive `pi_subagents`
+as a session-local HTTP MCP server with a Bearer grant. agy receives the
+server in `session/new` or `session/resume`. This does not change global MCP
+settings. The harness selects the model, thinking level, and `auto` mode
+before the first prompt and sends one prompt at a time.
+
+**Permission warning:** agy runs with `--dangerously-skip-permissions` as
+well as `auto` mode. Selecting `harness: agy` allows agy to approve its tool
+requests without asking. The `tools` field does not restrict agy's tools.
+Use agy only where its default tool access is acceptable.
+
 Background tasks stay enabled for Claude children. A `result` settles the turn
 only when the live set reported by `background_tasks_changed` is empty, so a
 child that started a background build keeps running until the task
@@ -98,18 +113,19 @@ The runtime appends a `pi-subagents` entry to the root session for every
 lifecycle step: `create`, `resume`, `message`, `ask`, `answer`, `wait`, `stop`,
 `idle`, and `failed`. Each entry carries the run id, child id, owner run id,
 agent, harness, model, a copy of the usage at that moment, the pid, the session
-path, and the prompt, message, question, notices, report, or error as `text`.
+path or ID when known, and the prompt, message, question, notices, report, or
+error as `text`.
 Entries are stored in the session file and excluded from model context.
 
 ## Commands
 
 - `/subagent-list` prints one line per root child: status, id, agent, elapsed
   time, usage, and the first report line of an idle run.
-- `/subagent-show <id>` shows the snapshot, pid, session path, usage, question,
+- `/subagent-show <id>` shows the snapshot, pid, session path or ID, usage, question,
   recent events, and full report in a scrollable view.
 - `/subagent-create <name> <id> <prompt>` creates a root run. Its reports wake
   the root model like model-created runs.
-- `/subagent-message <id> <text>` answers, steers, or resumes a root run.
+- `/subagent-message <id> <text>` answers, messages, or resumes a root run.
 - `/subagent-stop <id>` stops a root run and its subtree.
 
 When the id is missing and a UI is available, the command opens a selector over
@@ -130,29 +146,42 @@ agents:
     delegates: [scout, review]
     system: |
       Implement the requested change.
+  worker-neon:
+    description: Implement a task with Gemini 4 Neon.
+    harness: agy
+    model: gemini-4-neon
+    thinking: high
+    system: |
+      Implement the requested change.
 ```
 
 - `description` (required) is shown to owners in `subagent_list`.
-- `harness` (required) is `pi` or `claude`.
-- `model` (required) is the harness model id.
+- `harness` (required) is `pi`, `claude`, or `agy`.
+- `model` (required) is the harness model id. Use the base model id for agy,
+  such as `gemini-4-neon`, and set the effort in `thinking`.
 - `thinking` (required) is `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  or `max` for Pi, and `low`, `medium`, `high`, `xhigh`, or `max` for Claude.
+  or `max` for Pi; `low`, `medium`, `high`, `xhigh`, or `max` for Claude; and
+  `low`, `medium`, `high`, or `xhigh` for agy. agy must support the selected
+  level for the selected model.
 - `permissionMode` (Claude only) is `auto` or `bypassPermissions`. It defaults
-  to `bypassPermissions`. Pi profiles reject the field.
+  to `bypassPermissions`. Pi and agy profiles reject the field.
 - `tools` (optional) is a subset of `read`, `grep`, `find`, `ls`, `bash`,
   `edit`, `write`, `web_search`, and `web_fetch`. An omitted list keeps the
   harness default tool set.
 - `delegates` (optional) names the profiles this agent may create. Every name
   must exist.
-- `system` (required) is appended to the harness system prompt.
+- `system` (required) is appended to the Pi or Claude system prompt.
 
-A profile without `delegates` gets no subagent tools at all: no MCP server for
-Claude, no bridge for Pi. Such a leaf asks its owner by ending its turn with the
-question, and the owner resumes it with `subagent_message`. A profile with
-`delegates` gets the full contract, its `system` text is followed by the
-delegation guidance, and it may create only the named kinds.
+agy profiles accept and validate both `system` and `tools`, but agy v1 does
+not apply either field. It also does not inject the delegation guidance.
 
-The `system` text is passed as `--append-system-prompt` on both harnesses, so
+A profile without `delegates` gets no tools from this extension. Such a leaf
+asks its owner by ending its turn with the question, and the owner resumes it
+with `subagent_message`. A profile with `delegates` gets the subagent tools
+and may create only the named kinds.
+
+Pi and Claude receive the `system` text and any delegation guidance as
+`--append-system-prompt`, so
 the harness keeps its own base prompt and tool instructions. Write the profile
 as role and procedure guidance, not as a replacement system prompt. Delegating
 profiles should tell the agent to call `subagent_list` before delegation and to

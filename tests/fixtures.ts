@@ -146,6 +146,87 @@ ${body}
 `;
 }
 
+export function agyFixture(body: string): string {
+  return `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const sessionId = "agy-fixture-session";
+const log = (entry) => process.stderr.write(JSON.stringify(entry) + "\\n");
+const write = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
+const respond = (frame, result) => write({ id: frame.id, result });
+const reject = (frame, message) => write({ id: frame.id, error: { code: -32602, message } });
+const update = (update) => write({ method: "session/update", params: { sessionId, update } });
+const chunk = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const route = ["initialize", "session/open", "session/set_config_option", "session/set_config_option", "session/set_mode"];
+let stage = 0;
+let active = false;
+let server;
+let client;
+log({ args });
+const mcp = {
+  async call(name, callArguments) {
+    if (!server) throw new Error("fixture has no MCP server");
+    if (!client) {
+      const { Client } = await import(${JSON.stringify(sdkClientUrl)});
+      const { StreamableHTTPClientTransport } = await import(${JSON.stringify(sdkTransportUrl)});
+      client = new Client({ name: "agy-fixture", version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) },
+      }));
+    }
+    const result = await client.callTool({ name, arguments: callArguments });
+    return { text: result.content[0].text, isError: result.isError === true };
+  },
+};
+let requestHandler = () => false;
+let promptHandler = async (prompt) => chunk(prompt + " report");
+const onRequest = (handler) => { requestHandler = handler; };
+const onPrompt = (handler) => { promptHandler = handler; };
+function handle(frame) {
+  const { method, params } = frame;
+  const { mcpServers, ...rest } = params;
+  log({ method, params: rest, ...(mcpServers ? { mcpServers: mcpServers.map(({ type, name, url, headers }) => ({ type, name, url, headerNames: headers.map((header) => header.name) })) } : {}) });
+  if (requestHandler(frame)) return;
+  if (stage < route.length) {
+    const name = method === "session/new" || method === "session/resume" ? "session/open" : method;
+    if (name !== route[stage]) return reject(frame, "ACP startup was out of order");
+    if (method === "session/resume" && params.sessionId !== sessionId) return reject(frame, "Wrong ACP resume ID");
+    if (stage > 1 && params.sessionId !== sessionId) return reject(frame, "Wrong ACP session ID");
+    const advance = (result) => { stage++; respond(frame, result); };
+    switch (stage) {
+      case 0: setTimeout(() => advance({ protocolVersion: 1 }), 10); break;
+      case 1: server = mcpServers[0]; advance({ sessionId }); break;
+      case 2:
+      case 3: advance({ configOptions: [{ id: params.configId, currentValue: params.value }] }); break;
+      case 4: advance({}); break;
+    }
+    return;
+  }
+  if (method !== "session/prompt" || params.sessionId !== sessionId) return reject(frame, "Unexpected ACP command");
+  if (active) return reject(frame, "Overlapping ACP prompts");
+  active = true;
+  Promise.resolve().then(() => promptHandler(params.prompt[0].text)).then(() => {
+    active = false;
+    update({ sessionUpdate: "usage_update", used: 23, size: 100 });
+    respond(frame, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 3, cachedWriteTokens: 1 } });
+  }, (error) => reject(frame, error.message));
+}
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (value) => {
+  input += value;
+  while (input.includes("\\n")) {
+    const separator = input.indexOf("\\n");
+    const frame = JSON.parse(input.slice(0, separator));
+    input = input.slice(separator + 1);
+    handle(frame);
+  }
+});
+process.stdin.on("end", async () => { await client?.close(); });
+${body}
+`;
+}
+
 export interface FixtureBin {
   bin: string;
   dispose(): Promise<void>;

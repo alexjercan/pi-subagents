@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parseDocument } from "yaml";
 import type {
+  AgyThinkingLevel,
   ClaudePermissionMode,
   ClaudeThinkingLevel,
   HarnessConfig,
@@ -24,6 +25,12 @@ const claudeThinkingLevels = new Set<ClaudeThinkingLevel>([
   "high",
   "xhigh",
   "max",
+]);
+const agyThinkingLevels = new Set<AgyThinkingLevel>([
+  "low",
+  "medium",
+  "high",
+  "xhigh",
 ]);
 const claudePermissionModes = new Set<ClaudePermissionMode>([
   "auto",
@@ -157,11 +164,16 @@ function harnessConfig(
   const harness = requiredString(value, "harness", location);
   const model = requiredString(value, "model", location);
   const thinking = requiredString(value, "thinking", location);
-  if (harness !== "pi" && harness !== "claude")
-    throw new Error(`${location}.harness must be pi or claude`);
+  if (harness !== "pi" && harness !== "claude" && harness !== "agy")
+    throw new Error(`${location}.harness must be pi, claude, or agy`);
+  if (harness !== "claude" && value.permissionMode !== undefined)
+    throw new Error(`${location}.permissionMode requires the claude harness`);
+  if (harness === "agy") {
+    if (!agyThinkingLevels.has(thinking as AgyThinkingLevel))
+      throw new Error(`${location}.thinking is not supported by ${harness}`);
+    return { harness, model, thinking: thinking as AgyThinkingLevel };
+  }
   if (harness === "pi") {
-    if (value.permissionMode !== undefined)
-      throw new Error(`${location}.permissionMode requires the claude harness`);
     if (!piThinkingLevels.has(thinking as PiThinkingLevel))
       throw new Error(`${location}.thinking is not supported by ${harness}`);
     return { harness, model, thinking: thinking as PiThinkingLevel };

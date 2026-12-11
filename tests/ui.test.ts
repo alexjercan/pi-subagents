@@ -216,6 +216,25 @@ test("Run line and details render status, elapsed, usage, session, and report", 
   );
 });
 
+test("agy details show a pending session and the exact ACP ID", () => {
+  const neon = {
+    ...run({
+      id: "neon",
+      agent: "worker-neon",
+      harness: "agy",
+      model: "gemini-4-neon",
+      thinking: "high",
+      status: "running",
+    }),
+    session: undefined,
+  };
+  assert.match(renderRunDetails(neon, theme, 4000), /session: pending/);
+  assert.match(
+    renderRunDetails({ ...neon, session: "agy-fixture-session" }, theme, 4000),
+    /session: agy-fixture-session/,
+  );
+});
+
 test("Viewport clamps the top line and wraps long lines", () => {
   const text = ["a", "b".repeat(12), "c", "d"].join("\n");
   assert.deepEqual(renderViewport(text, 0, 2, 6), {

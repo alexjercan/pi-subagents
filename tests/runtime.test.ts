@@ -8,7 +8,12 @@ import {
   createAgentRuntime,
   type AgentRunSnapshot,
 } from "../extensions/pi-subagents/runtime.ts";
-import { claudeFixture, installExecutables, piFixture } from "./fixtures.ts";
+import {
+  agyFixture,
+  claudeFixture,
+  installExecutables,
+  piFixture,
+} from "./fixtures.ts";
 
 async function until(predicate: () => boolean): Promise<void> {
   while (!predicate()) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -286,6 +291,52 @@ if (model === "haiku") {
     await executables.dispose();
   }
 });
+
+test(
+  "An idle agy child resumes the exact server session in a new process",
+  { timeout: 5000 },
+  async (t) => {
+    const fixture = await fixtureRuntime(
+      `agents:
+  worker-neon:
+    description: Work.
+    harness: agy
+    model: gemini-4-neon
+    thinking: high
+    system: Work.
+`,
+      {
+        agy: agyFixture(`
+onPrompt((prompt) => chunk("report for " + prompt));
+`),
+      },
+    );
+    t.after(() => fixture.dispose());
+    const { runtime } = fixture;
+    const created = await runtime.create({
+      id: "neon",
+      name: "worker-neon",
+      prompt: "first",
+    });
+    assert.equal(created.session, undefined);
+    await until(() => fixture.run("neon")?.status !== "running");
+    const idle = fixture.run("neon");
+    assert.equal(idle?.status, "idle", idle?.error);
+    assert.equal(idle.session, "agy-fixture-session");
+    assert.notEqual(idle.session, created.runId);
+    assert.equal(idle.report, "report for first");
+    await runtime.message(undefined, "neon", "second");
+    const resumed = fixture.run("neon");
+    assert.equal(resumed?.status, "running");
+    assert.equal(resumed.session, idle.session);
+    assert.notEqual(resumed.pid, idle.pid);
+    await until(() => fixture.run("neon")?.status !== "running");
+    const settled = fixture.run("neon");
+    assert.equal(settled?.status, "idle", settled?.error);
+    assert.equal(settled.session, idle.session);
+    assert.equal(settled.report, "report for second");
+  },
+);
 
 for (const harness of ["claude", "pi"] as const) {
   test(`An idle ${harness} child keeps its session, resumes on a message, and stops`, async () => {

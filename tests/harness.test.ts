@@ -16,11 +16,17 @@ import {
   normalizeClaudeRecord,
 } from "../extensions/pi-subagents/harnesses/claude.ts";
 import { spawnJsonlProcess } from "../extensions/pi-subagents/process.ts";
+import { createDelegationHost } from "../extensions/pi-subagents/mcp.ts";
 import {
   createToolServer,
   type DelegationOperations,
 } from "../extensions/pi-subagents/tools.ts";
-import { claudeFixture, installExecutables, stderrLines } from "./fixtures.ts";
+import {
+  agyFixture,
+  claudeFixture,
+  installExecutables,
+  stderrLines,
+} from "./fixtures.ts";
 
 const runId = "5f0c2d1e-8a4b-4c3d-9e2f-1a2b3c4d5e6f";
 let fixtureDirectory = "";
@@ -36,6 +42,12 @@ const piConfig: HarnessConfig = {
   harness: "pi",
   model: "openai/gpt-test",
   thinking: "medium",
+};
+
+const agyConfig: HarnessConfig = {
+  harness: "agy",
+  model: "gemini-4-neon",
+  thinking: "high",
 };
 
 function request(prompt: string, resume = false): HarnessRequest {
@@ -551,6 +563,219 @@ test("A settled Pi harness accepts a second prompt", async () => {
     run.stop();
   }
 });
+
+test("agy gates startup and serializes active and reentrant sends", async (t) => {
+  const bin = await installExecutables({
+    agy: agyFixture(`
+onPrompt(async (prompt) => {
+  if (prompt === "first") {
+    update({ sessionUpdate: "tool_call", toolCallId: "read1", name: "read_file", rawInput: { path: "fixture.txt" } });
+    await sleep(50);
+    update({ sessionUpdate: "tool_call_update", toolCallId: "read1", status: "completed", rawOutput: "fixture" });
+    chunk("first ");
+    chunk("report");
+  } else chunk(prompt + " report");
+});
+`),
+  });
+  t.after(() => bin.dispose());
+  const events: HarnessEvent[] = [];
+  let turns = 0;
+  let accepted: Promise<void> | undefined;
+  let acceptedWhileActive = false;
+  const run = spawnHarness(
+    request("first"),
+    agyConfig,
+    {
+      system: "must not be sent",
+      tools: ["read"],
+      onTurnSettled: () => {
+        turns++;
+        if (turns === 1) {
+          assert.ok(acceptedWhileActive);
+          accepted = Promise.all([accepted, run.send("reentrant")]).then(
+            () => undefined,
+          );
+        }
+        return true;
+      },
+    },
+    (event) => {
+      events.push(event);
+      if (event.type === "tool_start")
+        accepted = run.send("queued").then(() => {
+          acceptedWhileActive = turns === 0;
+        });
+    },
+  );
+  t.after(() => run.stop());
+  const result = await run.completion;
+  await accepted;
+  assert.equal(result.report, "reentrant report");
+  assert.equal(turns, 3);
+  assert.equal(result.finished, true);
+  const [invocation, ...frames] = stderrLines(result.stderr);
+  assert.deepEqual(invocation?.args, [
+    "acp",
+    "--stdio",
+    "--dangerously-skip-permissions",
+  ]);
+  assert.deepEqual(
+    frames.map((frame) => frame.method),
+    [
+      "initialize",
+      "session/new",
+      "session/set_config_option",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/prompt",
+      "session/prompt",
+      "session/prompt",
+    ],
+  );
+  assert.deepEqual(frames[1], {
+    method: "session/new",
+    params: { cwd: process.cwd() },
+    mcpServers: [],
+  });
+  assert.deepEqual(
+    frames.slice(2, 5).map((frame) => frame.params),
+    [
+      {
+        sessionId: "agy-fixture-session",
+        configId: "model",
+        value: "gemini-4-neon",
+      },
+      {
+        sessionId: "agy-fixture-session",
+        configId: "thought_level",
+        value: "high",
+      },
+      { sessionId: "agy-fixture-session", modeId: "auto" },
+    ],
+  );
+  assert.deepEqual(events.slice(0, 2), [
+    {
+      type: "tool_start",
+      id: "read1",
+      name: "read_file",
+      input: { path: "fixture.txt" },
+    },
+    {
+      type: "tool_end",
+      id: "read1",
+      name: "read_file",
+      output: "fixture",
+      isError: false,
+    },
+  ]);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === "message")
+      .map((event) => event.message.content),
+    ["first report", "queued report", "reentrant report"].map((text) => [
+      { type: "text", text },
+    ]),
+  );
+  assert.deepEqual(
+    events.find((event) => event.type === "usage"),
+    {
+      type: "usage",
+      usage: {
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 3,
+        cacheWriteTokens: 1,
+        contextTokens: 23,
+        cumulative: false,
+      },
+    },
+  );
+});
+
+test("A delegating agy child uses the scoped HTTP grant", async (t) => {
+  const bin = await installExecutables({
+    agy: agyFixture(`
+onPrompt(async () => {
+  const result = await mcp.call("subagent_list", {});
+  if (result.isError) throw new Error(result.text);
+  chunk(result.text);
+});
+`),
+  });
+  t.after(() => bin.dispose());
+  const host = await createDelegationHost(
+    operations({
+      list: async (id) => ({ id }),
+    }),
+  );
+  t.after(() => host.close());
+  const grant = host.grant(runId, ["scout"]);
+  const run = spawnHarness(
+    request("list"),
+    agyConfig,
+    { system: "ignored", delegation: grant },
+    () => undefined,
+  );
+  t.after(() => run.stop());
+  const result = await run.completion;
+  assert.equal(result.report, JSON.stringify({ id: runId }));
+  assert.deepEqual(stderrLines(result.stderr)[2]?.mcpServers, [
+    {
+      type: "http",
+      name: "pi_subagents",
+      url: host.url,
+      headerNames: ["Authorization"],
+    },
+  ]);
+});
+
+for (const [name, source, resume, expected] of [
+  [
+    "rejected startup",
+    `onRequest((frame) => { reject(frame, "authentication failed"); return true; });`,
+    false,
+    /agy initialize: authentication failed/,
+  ],
+  [
+    "mismatched resume ID",
+    `onRequest((frame) => {
+    if (frame.method !== "session/resume") return false;
+    respond(frame, { sessionId: "different-session" });
+    return true;
+  });`,
+    true,
+    /missing or mismatched ACP session ID/,
+  ],
+  [
+    "unexpected permissions",
+    `onPrompt(() => write({ method: "session/request_permission", id: 1, params: {} }));`,
+    false,
+    /Unexpected agy ACP request: session\/request_permission/,
+  ],
+  [
+    "early exit",
+    `onPrompt(() => process.exit(0));`,
+    false,
+    /agy exited with code 0 before reporting completion/,
+  ],
+] as const) {
+  test(`agy fails on ${name}`, async (t) => {
+    const bin = await installExecutables({ agy: agyFixture(source) });
+    t.after(() => bin.dispose());
+    const run = spawnHarness(
+      {
+        ...request("first", resume),
+        agySessionId: resume ? "agy-fixture-session" : undefined,
+      },
+      agyConfig,
+      { system: "ignored" },
+      () => undefined,
+    );
+    t.after(() => run.stop());
+    await assert.rejects(run.completion, expected);
+  });
+}
 
 test("Malformed harness output rejects completion", async () => {
   const run = spawnHarness(

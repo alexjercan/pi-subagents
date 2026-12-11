@@ -199,7 +199,7 @@ export function renderRunDetails(
     `${theme.bold("run:")} ${run.runId}${run.parentRunId ? ` ${theme.dim(`owner ${run.parentRunId}`)}` : ""}`,
     `${theme.bold("pid:")} ${run.pid}`,
     `${theme.bold("started:")} ${new Date(run.startedAt).toISOString()} ${theme.dim(`elapsed ${formatDuration(run.startedAt, run.endedAt ?? now)}`)}`,
-    `${theme.bold("session:")} ${run.session}`,
+    `${theme.bold("session:")} ${run.session ?? "pending"}`,
     `${theme.bold("usage:")} ${formatUsage(run.usage)}`,
   ];
   if (run.question !== undefined)

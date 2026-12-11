@@ -243,8 +243,54 @@ test("Missing configuration files produce no agents", async () => {
   }
 });
 
+const neonProfile = `agents:
+  worker-neon:
+    description: Work.
+    harness: agy
+    model: gemini-4-neon
+    thinking: high
+    system: Work.
+    tools: [read]
+`;
+
+test("agy profiles keep the common tools and system fields", async () => {
+  const files = await configuration(neonProfile, undefined);
+  try {
+    const [profile] = await loadAgentProfiles({
+      cwd: files.cwd,
+      agentDir: files.agentDir,
+      projectTrusted: true,
+    });
+    assert.deepEqual(profile?.config, {
+      harness: "agy",
+      model: "gemini-4-neon",
+      thinking: "high",
+    });
+    assert.equal(profile?.system, "Work.");
+    assert.deepEqual(profile?.tools, ["read"]);
+  } finally {
+    await files.close();
+  }
+});
+
 test("Invalid agent configuration fails the complete source file", async () => {
   const invalidSources = [
+    {
+      source: neonProfile + "    permissionMode: auto\n",
+      error: /permissionMode requires the claude harness/,
+    },
+    {
+      source: neonProfile.replace("thinking: high", "thinking: max"),
+      error: /thinking is not supported by agy/,
+    },
+    {
+      source: neonProfile.replace("[read]", "[unknown]"),
+      error: /unknown tool unknown/,
+    },
+    {
+      source: neonProfile.replace("system: Work.", "system: []"),
+      error: /system must be a non-empty string/,
+    },
     {
       source: `agents:
   scout:

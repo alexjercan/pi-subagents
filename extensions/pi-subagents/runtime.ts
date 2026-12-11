@@ -8,11 +8,10 @@ import {
 import {
   harnessSession,
   spawnHarness,
-  type ClaudeThinkingLevel,
+  type HarnessConfig,
   type HarnessEvent,
   type HarnessRun,
   type HarnessUsage,
-  type PiThinkingLevel,
 } from "./harness.ts";
 import {
   createDelegationHost,
@@ -42,9 +41,9 @@ export interface AgentRunSnapshot {
   id: string;
   parentRunId?: string;
   agent: string;
-  harness: "pi" | "claude";
+  harness: HarnessConfig["harness"];
   model: string;
-  thinking: PiThinkingLevel | ClaudeThinkingLevel;
+  thinking: HarnessConfig["thinking"];
   pid: number;
   status: AgentRunStatus;
   question?: string;
@@ -52,7 +51,7 @@ export interface AgentRunSnapshot {
   endedAt?: number;
   usage: AgentUsage;
   events: HarnessEvent[];
-  session: string;
+  session?: string;
   report?: string;
   error?: string;
 }
@@ -60,9 +59,9 @@ export interface AgentRunSnapshot {
 export interface AgentKind {
   name: string;
   description: string;
-  harness: "pi" | "claude";
+  harness: HarnessConfig["harness"];
   model: string;
-  thinking: PiThinkingLevel | ClaudeThinkingLevel;
+  thinking: HarnessConfig["thinking"];
 }
 
 export interface OwnedAgentRun {
@@ -122,7 +121,7 @@ export interface SubagentLogEntry {
   id: string;
   parentRunId?: string;
   agent: string;
-  harness: "pi" | "claude";
+  harness: HarnessConfig["harness"];
   model: string;
   event: SubagentLogEvent;
   text?: string;
@@ -595,11 +594,12 @@ export async function createAgentRuntime(
       snapshot.error = error;
     };
     try {
-      snapshot.session = await harnessSession(profile.config, {
-        cwd: options.cwd,
-        runId,
-        sessionsDir: options.sessionsDir,
-      });
+      if (profile.config.harness !== "agy")
+        snapshot.session = await harnessSession(profile.config, {
+          cwd: options.cwd,
+          runId,
+          sessionsDir: options.sessionsDir,
+        });
       if (completion.status === "rejected") throw completion.reason;
       const result = completion.value;
       if (result.report) snapshot.report = result.report;
@@ -662,6 +662,8 @@ export async function createAgentRuntime(
           runId,
           resume,
           sessionsDir: options.sessionsDir,
+          agySessionId:
+            profile.config.harness === "agy" ? snapshot.session : undefined,
         },
         profile.config,
         {
@@ -671,6 +673,10 @@ export async function createAgentRuntime(
           tools: profile.tools,
           ...(grant ? { delegation: grant } : {}),
           onTurnSettled: () => turnSettled(runId),
+          onSessionId: (sessionId) => {
+            snapshot.session = sessionId;
+            emit();
+          },
         },
         (event) => {
           const current = snapshots.get(runId);

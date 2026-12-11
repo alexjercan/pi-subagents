@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { spawnAgyHarness } from "./harnesses/agy.ts";
 import { claudeSessionPath, createClaudeAdapter } from "./harnesses/claude.ts";
 import { createPiAdapter, piSessionPath } from "./harnesses/pi.ts";
 import type { AgentTool } from "./config.ts";
@@ -13,10 +14,12 @@ export type PiThinkingLevel =
   | "xhigh"
   | "max";
 export type ClaudeThinkingLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type AgyThinkingLevel = "low" | "medium" | "high" | "xhigh";
 export type ClaudePermissionMode = "auto" | "bypassPermissions";
 
 export type HarnessConfig =
   | { harness: "pi"; model: string; thinking: PiThinkingLevel }
+  | { harness: "agy"; model: string; thinking: AgyThinkingLevel }
   | {
       harness: "claude";
       model: string;
@@ -30,6 +33,7 @@ export interface HarnessRequest {
   runId: string;
   resume: boolean;
   sessionsDir: string;
+  agySessionId?: string;
 }
 
 export interface HarnessDelegation {
@@ -41,6 +45,7 @@ export interface HarnessLaunchOptions {
   system: string;
   tools?: AgentTool[];
   onTurnSettled?: () => boolean;
+  onSessionId?: (sessionId: string) => void;
   delegation?: HarnessDelegation;
 }
 
@@ -90,7 +95,8 @@ export interface HarnessRun {
 export async function harnessSession(
   config: HarnessConfig,
   request: Pick<HarnessRequest, "cwd" | "runId" | "sessionsDir">,
-): Promise<string> {
+): Promise<string | undefined> {
+  if (config.harness === "agy") return undefined;
   if (config.harness === "claude")
     return claudeSessionPath(request.cwd, request.runId);
   return (
@@ -105,6 +111,8 @@ export function spawnHarness(
   options: HarnessLaunchOptions,
   onEvent: (event: HarnessEvent) => void,
 ): HarnessRun {
+  if (config.harness === "agy")
+    return spawnAgyHarness(request, config, options, onEvent);
   const adapter =
     config.harness === "pi"
       ? createPiAdapter(request, config, options)

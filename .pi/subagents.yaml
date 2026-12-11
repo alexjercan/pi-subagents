@@ -137,6 +137,22 @@ agents:
     system: |
       Implement a feature request and verify the result.
 
+  worker-neon:
+    description: Use Gemini 4 Neon to implement a feature request and verify the result.
+    harness: agy
+    model: gemini-4-neon
+    thinking: high
+    delegates:
+      - scout-haiku
+      - scout-luna
+      - scout-qwen
+      - sub-worker-luna
+      - sub-worker-sonnet
+      - review-sonnet
+      - review-sol
+    system: |
+      Implement a feature request and verify the result.
+
   basic-worker-opus:
     description: Use claude opus to implement a small feature request and verify the result.
     harness: claude
