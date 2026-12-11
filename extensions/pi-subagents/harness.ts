@@ -2,30 +2,32 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { spawnAgyHarness } from "./harnesses/agy.ts";
 import { claudeSessionPath, createClaudeAdapter } from "./harnesses/claude.ts";
 import { createPiAdapter, piSessionPath } from "./harnesses/pi.ts";
-import type { AgentTool } from "./config.ts";
 import { spawnJsonlProcess } from "./process.ts";
+import {
+  buildHarnessConfig,
+  HARNESSES,
+  isHarnessKind,
+  THINKING_LEVELS,
+  type AgyThinkingLevel,
+  type ClaudeThinkingLevel,
+  type HarnessConfig,
+  type HarnessKind,
+  type PiThinkingLevel,
+  type ThinkingLevel,
+} from "./protocol.ts";
 
-export type PiThinkingLevel =
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max";
-export type ClaudeThinkingLevel = "low" | "medium" | "high" | "xhigh" | "max";
-export type AgyThinkingLevel = "low" | "medium" | "high" | "xhigh";
-export type ClaudePermissionMode = "auto" | "bypassPermissions";
-
-export type HarnessConfig =
-  | { harness: "pi"; model: string; thinking: PiThinkingLevel }
-  | { harness: "agy"; model: string; thinking: AgyThinkingLevel }
-  | {
-      harness: "claude";
-      model: string;
-      thinking: ClaudeThinkingLevel;
-      permissionMode: ClaudePermissionMode;
-    };
+export {
+  buildHarnessConfig,
+  HARNESSES,
+  isHarnessKind,
+  THINKING_LEVELS,
+  type AgyThinkingLevel,
+  type ClaudeThinkingLevel,
+  type HarnessConfig,
+  type HarnessKind,
+  type PiThinkingLevel,
+  type ThinkingLevel,
+};
 
 export interface HarnessRequest {
   cwd: string;
@@ -42,8 +44,7 @@ export interface HarnessDelegation {
 }
 
 export interface HarnessLaunchOptions {
-  system: string;
-  tools?: AgentTool[];
+  system?: string;
   onTurnSettled?: () => boolean;
   onSessionId?: (sessionId: string) => void;
   delegation?: HarnessDelegation;
@@ -93,7 +94,7 @@ export interface HarnessRun {
 }
 
 export async function harnessSession(
-  config: HarnessConfig,
+  config: Pick<HarnessConfig, "harness">,
   request: Pick<HarnessRequest, "cwd" | "runId" | "sessionsDir">,
 ): Promise<string | undefined> {
   if (config.harness === "agy") return undefined;

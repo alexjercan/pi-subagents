@@ -98,8 +98,13 @@ function formatTool(name: string, value: unknown): string {
     return compact(`subagent_wait ${ids.join(",") || "any"}`);
   }
   if (normalized.endsWith("subagent_create")) {
+    const harness = string(input.harness);
+    const model = string(input.model);
+    const target =
+      harness && model ? `${harness}/${model}` : (model ?? harness ?? "model");
+    const thinking = string(input.thinking);
     return compact(
-      `subagent_create ${string(input.id) ?? "child"} ${string(input.name) ?? "agent"} ${JSON.stringify(string(input.prompt) ?? "")}`,
+      `subagent_create ${string(input.id) ?? "child"} ${target}${thinking ? ` think:${thinking}` : ""} ${JSON.stringify(string(input.prompt) ?? "")}`,
     );
   }
   const serialized = JSON.stringify(value);
@@ -184,7 +189,7 @@ export function renderRunLine(
     run.status === "idle" && run.report
       ? ` ${theme.dim(compact(firstLine(run.report)))}`
       : "";
-  return `${status(run, theme)} ${theme.accent(theme.bold(run.id))} ${theme.muted(`(${run.agent})`)} ${theme.dim(`[${run.status}] ${elapsed}`)} ${theme.dim(formatUsage(run.usage))}${report}`;
+  return `${status(run, theme)} ${theme.accent(theme.bold(run.id))} ${theme.muted(`(${run.harness}/${run.model} think:${run.thinking})`)} ${theme.dim(`[${run.status}] ${elapsed}`)} ${theme.dim(formatUsage(run.usage))}${report}`;
 }
 
 export function renderRunDetails(
@@ -194,7 +199,7 @@ export function renderRunDetails(
 ): string {
   const recent = activities(run).slice(-5);
   const lines = [
-    `${status(run, theme)} ${theme.accent(theme.bold(run.id))} ${theme.muted(`(${run.agent})`)} ${theme.dim(`[${run.status}]`)}`,
+    `${status(run, theme)} ${theme.accent(theme.bold(run.id))} ${theme.dim(`[${run.status}]`)}`,
     `${theme.bold("harness:")} ${run.harness}/${run.model} think:${run.thinking}`,
     `${theme.bold("run:")} ${run.runId}${run.parentRunId ? ` ${theme.dim(`owner ${run.parentRunId}`)}` : ""}`,
     `${theme.bold("pid:")} ${run.pid}`,
@@ -329,7 +334,7 @@ export function renderAgentTree(
   ) => {
     const elapsed = formatDuration(run.startedAt, run.endedAt ?? now);
     lines.push(
-      `${prefix}${connector}${status(run, theme)} ${theme.accent(theme.bold(`${run.agent}:${run.id}`))} ${theme.muted(`${run.harness}/${run.model}`)} ${theme.dim(`think:${run.thinking} ${elapsed}`)} ${theme.dim(formatUsage(run.usage))}`,
+      `${prefix}${connector}${status(run, theme)} ${theme.accent(theme.bold(run.id))} ${theme.muted(`${run.harness}/${run.model}`)} ${theme.dim(`think:${run.thinking} ${elapsed}`)} ${theme.dim(formatUsage(run.usage))}`,
     );
     const continuation = connector ? `${prefix}${last ? "    " : "|   "}` : "";
     const active = run.status === "running" || run.status === "waiting";

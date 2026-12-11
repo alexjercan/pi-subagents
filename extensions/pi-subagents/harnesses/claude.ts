@@ -142,17 +142,6 @@ export function createClaudeAdapter(
   options: HarnessLaunchOptions,
 ): HarnessAdapter {
   const state = createClaudeState();
-  const claudeTools = new Map([
-    ["read", "Read"],
-    ["grep", "Grep"],
-    ["find", "Glob"],
-    ["ls", "Glob"],
-    ["bash", "Bash"],
-    ["edit", "Edit"],
-    ["write", "Write"],
-    ["web_search", "WebSearch"],
-    ["web_fetch", "WebFetch"],
-  ]);
   const args = [
     "--print",
     request.resume ? "--resume" : "--session-id",
@@ -162,21 +151,14 @@ export function createClaudeAdapter(
     "--effort",
     config.thinking,
     "--permission-mode",
-    config.permissionMode,
+    "bypassPermissions",
     "--output-format",
     "stream-json",
     "--input-format",
     "stream-json",
     "--verbose",
-    "--append-system-prompt",
-    options.system,
   ];
-  if (options.tools !== undefined) {
-    const mapped = [
-      ...new Set(options.tools.map((tool) => claudeTools.get(tool))),
-    ];
-    args.push("--tools", mapped.join(","));
-  }
+  if (options.system) args.push("--append-system-prompt", options.system);
   const opening: unknown[] = [];
   if (options.delegation) {
     state.control = createControlChannel(options.delegation.server());

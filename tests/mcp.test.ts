@@ -33,7 +33,7 @@ function operations(
     message: async () => ({ status: "running" }),
     wait: async () => ["notice"],
     stop: async () => ({ status: "stopped" }),
-    list: async () => ({ kinds: [], runs: [] }),
+    list: async () => ({ models: [], runs: [] }),
     ask: async () => "answer",
     ...overrides,
   };
@@ -69,12 +69,12 @@ test("MCP exposes the six subagent tools with direct-owner identity", async () =
         return { id: args[1], status: "stopped" };
       },
       list: async (callerRunId) => ({
-        kinds: [{ name: "scout" }],
+        models: [{ harness: "claude", model: "haiku" }],
         runs: [{ id: "code", owner: callerRunId }],
       }),
     }),
   );
-  const grant = host.grant("worker-run", ["scout"]);
+  const grant = host.grant("worker-run");
   const connected = await client(host.url, grant.http().authorization);
   try {
     const listedTools = await connected.listTools();
@@ -84,10 +84,18 @@ test("MCP exposes the six subagent tools with direct-owner identity", async () =
     );
     const created = await connected.callTool({
       name: "subagent_create",
-      arguments: { id: "code", name: "scout", prompt: "Inspect" },
+      arguments: {
+        id: "code",
+        harness: "claude",
+        model: "haiku",
+        thinking: "medium",
+        prompt: "Inspect",
+      },
     });
     assert.equal(created.isError, undefined);
-    assert.deepEqual(creates, [["worker-run", "code", "scout", "Inspect"]]);
+    assert.deepEqual(creates, [
+      ["worker-run", "code", "claude", "haiku", "medium", "Inspect"],
+    ]);
     await connected.callTool({
       name: "subagent_message",
       arguments: { id: "code", message: "Focus on config" },
@@ -113,7 +121,7 @@ test("MCP exposes the six subagent tools with direct-owner identity", async () =
       arguments: {},
     });
     assert.deepEqual(JSON.parse(content(listed)), {
-      kinds: [{ name: "scout" }],
+      models: [{ harness: "claude", model: "haiku" }],
       runs: [{ id: "code", owner: "worker-run" }],
     });
   } finally {
@@ -132,7 +140,7 @@ test("A grant serves an in-memory server without an HTTP registration", async ()
       },
     }),
   );
-  const grant = host.grant("claude-run", []);
+  const grant = host.grant("claude-run");
   const [clientEnd, serverEnd] = InMemoryTransport.createLinkedPair();
   const connected = new Client({ name: "in-memory", version: "1.0.0" });
   try {
@@ -168,7 +176,7 @@ test("A grant serves an in-memory server without an HTTP registration", async ()
 
 test("Revoking a grant closes its HTTP registration", async () => {
   const host = await createDelegationHost(operations());
-  const grant = host.grant("worker-run", []);
+  const grant = host.grant("worker-run");
   const { authorization } = grant.http();
   const connected = await client(host.url, authorization);
   try {
@@ -201,7 +209,7 @@ test("MCP ask uses the authenticated caller and propagates cancellation", async 
   );
   const connected = await client(
     host.url,
-    host.grant("worker-run", []).http().authorization,
+    host.grant("worker-run").http().authorization,
   );
   const controller = new AbortController();
   try {
@@ -223,7 +231,7 @@ test("MCP ask uses the authenticated caller and propagates cancellation", async 
   }
 });
 
-test("MCP rejects a subagent kind outside the grant", async () => {
+test("MCP rejects invalid harness and thinking values on subagent_create", async () => {
   let called = false;
   const host = await createDelegationHost(
     operations({
@@ -235,15 +243,31 @@ test("MCP rejects a subagent kind outside the grant", async () => {
   );
   const connected = await client(
     host.url,
-    host.grant("worker-run", ["scout"]).http().authorization,
+    host.grant("worker-run").http().authorization,
   );
   try {
-    const result = await connected.callTool({
+    const badHarness = await connected.callTool({
       name: "subagent_create",
-      arguments: { id: "review", name: "review", prompt: "Review" },
+      arguments: {
+        id: "review",
+        harness: "unknown",
+        model: "sonnet",
+        thinking: "medium",
+        prompt: "Review",
+      },
     });
-    assert.equal(result.isError, true);
-    assert.match(content(result), /not an allowed delegate/);
+    assert.equal(badHarness.isError, true);
+    const badThinking = await connected.callTool({
+      name: "subagent_create",
+      arguments: {
+        id: "review",
+        harness: "claude",
+        model: "sonnet",
+        thinking: "extreme",
+        prompt: "Review",
+      },
+    });
+    assert.equal(badThinking.isError, true);
     assert.equal(called, false);
   } finally {
     await connected.close();
@@ -261,7 +285,7 @@ test("MCP ask streams response headers before the answer arrives", async () => {
         }),
     }),
   );
-  const { authorization } = host.grant("worker-run", []).http();
+  const { authorization } = host.grant("worker-run").http();
   const post = (body: unknown, sessionId?: string) =>
     fetch(host.url, {
       method: "POST",
@@ -324,7 +348,7 @@ test("MCP wait reports progress every 30 seconds while it waits", async (t) => {
   );
   const connected = await client(
     host.url,
-    host.grant("worker-run", []).http().authorization,
+    host.grant("worker-run").http().authorization,
   );
   t.after(async () => {
     await connected.close();

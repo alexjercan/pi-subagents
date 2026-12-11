@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import test, { after, before } from "node:test";
 import {
+  buildHarnessConfig,
   spawnHarness,
   type HarnessConfig,
   type HarnessDelegation,
@@ -36,7 +37,6 @@ const claudeConfig: HarnessConfig = {
   harness: "claude",
   model: "sonnet",
   thinking: "high",
-  permissionMode: "bypassPermissions",
 };
 const piConfig: HarnessConfig = {
   harness: "pi",
@@ -68,7 +68,7 @@ function operations(
     message: async () => ({ status: "running" }),
     wait: async () => [],
     stop: async () => ({ status: "stopped" }),
-    list: async () => ({ kinds: [], runs: [] }),
+    list: async () => ({ models: [], runs: [] }),
     ask: async () => "answer",
     ...overrides,
   };
@@ -85,7 +85,6 @@ function delegation(
     server: () =>
       createToolServer(operations(overrides), {
         callerRunId: runId,
-        agents: new Set(["scout"]),
       }),
   };
 }
@@ -177,12 +176,50 @@ after(async () => {
   await rm(fixtureDirectory, { recursive: true, force: true });
 });
 
+test("buildHarnessConfig validates harness and per-harness thinking support", () => {
+  assert.deepEqual(buildHarnessConfig("pi", "openai/gpt-test", "off"), {
+    harness: "pi",
+    model: "openai/gpt-test",
+    thinking: "off",
+  });
+  assert.deepEqual(buildHarnessConfig("claude", "opus", "max"), {
+    harness: "claude",
+    model: "opus",
+    thinking: "max",
+  });
+  assert.deepEqual(buildHarnessConfig("agy", "gemini-4-neon", "xhigh"), {
+    harness: "agy",
+    model: "gemini-4-neon",
+    thinking: "xhigh",
+  });
+  assert.throws(
+    () => buildHarnessConfig("unknown", "opus", "high"),
+    /Harness must be pi, claude, or agy/,
+  );
+  assert.throws(
+    () => buildHarnessConfig("claude", "", "high"),
+    /Model must be a non-empty string/,
+  );
+  assert.throws(
+    () => buildHarnessConfig("claude", "sonnet", "minimal"),
+    /Thinking minimal is not supported by claude/,
+  );
+  assert.throws(
+    () => buildHarnessConfig("agy", "gemini-4-neon", "max"),
+    /Thinking max is not supported by agy/,
+  );
+  assert.throws(
+    () => buildHarnessConfig("pi", "openai/gpt-test", "extreme"),
+    /Thinking extreme is not supported by pi/,
+  );
+});
+
 test("Pi emits messages, tool lifecycle, usage, and configured arguments", async () => {
   const events: HarnessEvent[] = [];
   const run = spawnHarness(
     request("inspect"),
     piConfig,
-    { system: "Inspect carefully.", tools: ["read", "grep"] },
+    { system: "Inspect carefully." },
     (event) => events.push(event),
   );
   const result = await run.completion;
@@ -203,9 +240,8 @@ test("Pi emits messages, tool lifecycle, usage, and configured arguments", async
     "medium",
     "--append-system-prompt",
     "Inspect carefully.",
-    "--tools",
-    "read,grep",
   ]);
+  assert.equal(invocation.args.includes("--tools"), false);
   assert.deepEqual(
     events.map((event) => event.type),
     ["tool_start", "tool_end", "message", "usage"],
@@ -230,13 +266,12 @@ test("Pi emits messages, tool lifecycle, usage, and configured arguments", async
   });
 });
 
-test("A delegating Pi child loads the bridge, the subagent tools, and the HTTP grant", async () => {
+test("A delegating Pi child loads the bridge and keeps default tools", async () => {
   const run = spawnHarness(
     request("inspect"),
     piConfig,
     {
       system: "Delegate.",
-      tools: ["read"],
       delegation: delegation(),
     },
     () => undefined,
@@ -246,10 +281,7 @@ test("A delegating Pi child loads the bridge, the subagent tools, and the HTTP g
   const extensionIndex = invocation.args.indexOf("--extension");
   assert.ok(extensionIndex > 0);
   assert.match(invocation.args[extensionIndex + 1] ?? "", /bridge\.ts$/);
-  assert.deepEqual(invocation.args.slice(-2), [
-    "--tools",
-    "read,subagent_create,subagent_message,subagent_wait,subagent_list,subagent_stop,subagent_ask",
-  ]);
+  assert.equal(invocation.args.includes("--tools"), false);
 });
 
 test("A resumed Claude harness passes --resume with the run id", async () => {
@@ -273,7 +305,6 @@ test("Claude emits messages, tool lifecycle, usage, and configured invocation", 
     claudeConfig,
     {
       system: "Implement carefully.",
-      tools: ["read", "ls", "find", "web_search"],
       delegation: delegation(),
     },
     (event) => events.push(event),
@@ -304,12 +335,11 @@ test("Claude emits messages, tool lifecycle, usage, and configured invocation", 
     "bypassPermissions",
   ]);
   const systemIndex = invocation.args.indexOf("--append-system-prompt");
-  assert.deepEqual(invocation.args.slice(systemIndex, systemIndex + 4), [
+  assert.deepEqual(invocation.args.slice(systemIndex, systemIndex + 2), [
     "--append-system-prompt",
     "Implement carefully.",
-    "--tools",
-    "Read,Glob,WebSearch",
   ]);
+  assert.equal(invocation.args.includes("--tools"), false);
   assert.ok(invocation.args.includes("--input-format"));
   assert.ok(invocation.args.includes("stream-json"));
   assert.equal(invocation.args.includes("--mcp-config"), false);
@@ -444,11 +474,11 @@ onPrompt(async () => {
   }
 });
 
-test("A profile without delegates launches Claude without the SDK server and Pi without the bridge", async () => {
+test("A launch without delegation or system prompt omits MCP, bridge, and append flags", async () => {
   const claude = spawnHarness(
     request("inspect"),
     claudeConfig,
-    { system: "Inspect.", tools: ["read"] },
+    {},
     () => undefined,
   );
   const claudeResult = await claude.completion;
@@ -460,6 +490,8 @@ test("A profile without delegates launches Claude without the SDK server and Pi 
   assert.equal(claudeLines.length, 1);
   assert.equal(claudeInvocation.noPrefix, undefined);
   for (const flag of [
+    "--append-system-prompt",
+    "--tools",
     "--allowedTools",
     "--disallowedTools",
     "--strict-mcp-config",
@@ -467,19 +499,15 @@ test("A profile without delegates launches Claude without the SDK server and Pi 
   ])
     assert.equal(claudeInvocation.args.includes(flag), false, flag);
 
-  const pi = spawnHarness(
-    request("inspect"),
-    piConfig,
-    { system: "Inspect.", tools: ["read"] },
-    () => undefined,
-  );
+  const pi = spawnHarness(request("inspect"), piConfig, {}, () => undefined);
   const piResult = await pi.completion;
   const piInvocation = stderrLines(piResult.stderr)[0] as {
     args: string[];
     childRunId?: string;
   };
   assert.equal(piInvocation.args.includes("--extension"), false);
-  assert.deepEqual(piInvocation.args.slice(-2), ["--tools", "read"]);
+  assert.equal(piInvocation.args.includes("--append-system-prompt"), false);
+  assert.equal(piInvocation.args.includes("--tools"), false);
   assert.equal(piInvocation.childRunId, runId);
 });
 
@@ -495,7 +523,6 @@ test("A harness can accept another prompt after a settled turn", async () => {
       harness: "claude",
       model: "haiku",
       thinking: "low",
-      permissionMode: "bypassPermissions",
     },
     {
       system: "Reply briefly.",
@@ -588,7 +615,6 @@ onPrompt(async (prompt) => {
     agyConfig,
     {
       system: "must not be sent",
-      tools: ["read"],
       onTurnSettled: () => {
         turns++;
         if (turns === 1) {
@@ -710,7 +736,7 @@ onPrompt(async () => {
     }),
   );
   t.after(() => host.close());
-  const grant = host.grant(runId, ["scout"]);
+  const grant = host.grant(runId);
   const run = spawnHarness(
     request("list"),
     agyConfig,
@@ -823,22 +849,6 @@ test("Stopping a harness terminates its process", async () => {
   run.stop();
   const result = await run.completion;
   assert.equal(result.signal, "SIGTERM");
-});
-
-test("Claude forwards the configured permission mode", async () => {
-  const run = spawnHarness(
-    request("inspect"),
-    { ...claudeConfig, permissionMode: "auto" },
-    { system: "Inspect." },
-    () => undefined,
-  );
-  const result = await run.completion;
-  const invocation = stderrLines(result.stderr)[0] as { args: string[] };
-  const index = invocation.args.indexOf("--permission-mode");
-  assert.deepEqual(invocation.args.slice(index, index + 2), [
-    "--permission-mode",
-    "auto",
-  ]);
 });
 
 function alive(pid: number): boolean {

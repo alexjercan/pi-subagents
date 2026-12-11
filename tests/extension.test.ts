@@ -59,6 +59,9 @@ type TestWidgetFactory = (tui: unknown, theme: TestTheme) => TestWidget;
 
 interface RegisteredTool {
   name: string;
+  parameters?: {
+    properties?: Record<string, { type?: string; enum?: readonly string[] }>;
+  };
   execute(
     id: string,
     params: Record<string, string>,
@@ -66,6 +69,10 @@ interface RegisteredTool {
     onUpdate: undefined,
     context: TestContext,
   ): Promise<TestToolResult>;
+  renderCall?(
+    args: Record<string, unknown>,
+    theme: TestTheme,
+  ): { render(width: number): string[] };
   renderResult?(
     result: TestToolResult,
     options: { isPartial: boolean },
@@ -116,25 +123,36 @@ test("Root delegation wakes on completion without persisting agent event histori
   await writeFile(
     join(project, ".pi", "subagents.yaml"),
     `agents:
-  scout:
-    description: Inspect.
-    harness: claude
+  - harness: claude
     model: haiku
-    thinking: medium
-    tools: [read]
-    system: Inspect the project.
+    description: Inspect.
 `,
   );
   const claude = join(directory, "claude");
   await writeFile(
     claude,
     `#!/usr/bin/env node
-process.stdin.once("data", (chunk) => {
-  const command = JSON.parse(String(chunk).split("\\n")[0]);
-  const prompt = command.message?.content ?? "";
-  const delay = prompt === "Slow" ? 300 : 20;
-  process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Inspecting" }], usage: { input_tokens: 4, output_tokens: 1 } } }) + "\\n");
-  setTimeout(() => process.stdout.write(JSON.stringify({ type: "result", result: prompt + " done", usage: { input_tokens: 4, output_tokens: 2 }, total_cost_usd: 0.01 }) + "\\n"), delay);
+let buffer = "";
+let handled = false;
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  while (buffer.includes("\\n")) {
+    const line = buffer.slice(0, buffer.indexOf("\\n"));
+    buffer = buffer.slice(line.length + 1);
+    if (!line) continue;
+    const command = JSON.parse(line);
+    if (command.type === "control_request") {
+      process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: command.request_id, response: {} } }) + "\\n");
+      continue;
+    }
+    if (command.type !== "user" || handled) continue;
+    handled = true;
+    const prompt = command.message?.content ?? "";
+    const delay = prompt === "Slow" ? 300 : 20;
+    process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Inspecting" }], usage: { input_tokens: 4, output_tokens: 1 } } }) + "\\n");
+    setTimeout(() => process.stdout.write(JSON.stringify({ type: "result", result: prompt + " done", usage: { input_tokens: 4, output_tokens: 2 }, total_cost_usd: 0.01 }) + "\\n"), delay);
+  }
 });
 `,
   );
@@ -246,16 +264,58 @@ process.stdin.once("data", (chunk) => {
     );
     const tool = tools.get("subagent_create");
     assert.ok(tool);
+    assert.deepEqual(tool.parameters?.properties?.harness?.enum, [
+      "pi",
+      "claude",
+      "agy",
+    ]);
+    assert.deepEqual(tool.parameters?.properties?.thinking?.enum, [
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    assert.deepEqual(
+      tool
+        .renderCall?.(
+          {
+            id: "slow",
+            harness: "claude",
+            model: "haiku",
+            thinking: "medium",
+            prompt: "Slow",
+          },
+          theme,
+        )
+        .render(120)
+        .map((line) => line.trimEnd()),
+      ["subagent_create slow claude/haiku think:medium"],
+    );
     const slow = await tool.execute(
       "slow-call",
-      { id: "slow", name: "scout", prompt: "Slow" },
+      {
+        id: "slow",
+        harness: "claude",
+        model: "haiku",
+        thinking: "medium",
+        prompt: "Slow",
+      },
       new AbortController().signal,
       undefined,
       context,
     );
     const fast = await tool.execute(
       "fast-call",
-      { id: "fast", name: "scout", prompt: "Fast" },
+      {
+        id: "fast",
+        harness: "claude",
+        model: "haiku",
+        thinking: "low",
+        prompt: "Fast",
+      },
       new AbortController().signal,
       undefined,
       context,
@@ -267,7 +327,7 @@ process.stdin.once("data", (chunk) => {
         .renderResult?.(slow, { isPartial: false }, theme)
         .render(120)
         .map((line) => line.trimEnd()),
-      ["created slow (scout)"],
+      ["created slow (claude/haiku think:medium)"],
     );
     const listTool = tools.get("subagent_list");
     assert.ok(listTool);
@@ -283,8 +343,8 @@ process.stdin.once("data", (chunk) => {
       .render(120)
       .map((line) => line.trimEnd());
     assert.deepEqual(listLines, [
-      "1 kind: scout",
-      "2 runs: slow (scout) [running], fast (scout) [running]",
+      "1 model: claude/haiku",
+      "2 runs: slow (claude/haiku think:medium) [running], fast (claude/haiku think:low) [running]",
     ]);
     assert.ok(listLines?.every((line) => !line.includes("{")));
     assert.ok(
@@ -320,7 +380,10 @@ process.stdin.once("data", (chunk) => {
         .renderResult?.(pending, { isPartial: false }, theme)
         .render(120)
         .map((line) => line.trimEnd()),
-      ["1 kind: scout", "2 runs: slow (scout) [running], fast (scout) [idle]"],
+      [
+        "1 model: claude/haiku",
+        "2 runs: slow (claude/haiku think:medium) [running], fast (claude/haiku think:low) [idle]",
+      ],
     );
     assert.ok(
       widgetRenders.some((lines) =>
@@ -349,7 +412,13 @@ process.stdin.once("data", (chunk) => {
     await until(() => widgets.at(-1) === undefined);
     const stoppedRun = await tool.execute(
       "stopped-call",
-      { id: "stopped", name: "scout", prompt: "Slow" },
+      {
+        id: "stopped",
+        harness: "claude",
+        model: "haiku",
+        thinking: "medium",
+        prompt: "Slow",
+      },
       new AbortController().signal,
       undefined,
       context,
@@ -388,8 +457,13 @@ process.stdin.once("data", (chunk) => {
     const [created, idle] = fastEntries.map(({ entry }) => entry);
     assert.ok(created && idle);
     assert.equal(created.text, "Fast");
+    assert.equal(created.harness, "claude");
+    assert.equal(created.model, "haiku");
+    assert.equal(created.thinking, "low");
+    assert.equal("agent" in created, false);
     assert.ok((created.pid ?? 0) > 0);
     assert.equal(idle.text, "Fast done");
+    assert.equal(idle.thinking, "low");
     assert.equal(idle.runId, created.runId);
     assert.deepEqual(idle.usage, {
       inputTokens: 4,
@@ -418,31 +492,40 @@ process.stdin.once("data", (chunk) => {
 
     await commands
       .get("subagent-create")
-      ?.handler("scout created Slow prompt text", context);
+      ?.handler("claude haiku high created Slow prompt text", context);
     assert.deepEqual(notices.at(-1), {
-      message: "Created subagent created using scout",
+      message: "Created subagent created using claude/haiku (think:high)",
       type: "info",
     });
     assert.equal(
       entries.filter(({ entry }) => entry.id === "created")[0]?.entry.text,
       "Slow prompt text",
     );
+    assert.equal(
+      entries.filter(({ entry }) => entry.id === "created")[0]?.entry.thinking,
+      "high",
+    );
     await commands.get("subagent-list")?.handler("", context);
     const listing = notices.at(-1)?.message.split("\n") ?? [];
     assert.ok(
       listing.some((line) =>
-        /^\[>\] created \(scout\) \[running\] 00:0\d/.test(line),
+        /^\[>\] created \(claude\/haiku think:high\) \[running\] 00:0\d/.test(
+          line,
+        ),
       ),
     );
     assert.ok(
       listing.some((line) =>
-        /^\[ok\] fast \(scout\) \[idle\] 00:0\d .* Fast done$/.test(line),
+        /^\[ok\] fast \(claude\/haiku think:low\) \[idle\] 00:0\d .* Fast done$/.test(
+          line,
+        ),
       ),
     );
     await commands.get("subagent-show")?.handler("created", context);
     const shown = customRenders.at(-1) ?? [];
+    assert.ok(shown.some((line) => line.startsWith("[>] created [running]")));
     assert.ok(
-      shown.some((line) => line.startsWith("[>] created (scout) [running]")),
+      shown.some((line) => line === "harness: claude/haiku think:high"),
     );
     assert.ok(shown.includes("session:"));
     assert.ok(shown.some((line) => line.endsWith(".jsonl")));
@@ -458,9 +541,10 @@ process.stdin.once("data", (chunk) => {
       message: "Subagent created is stopped",
       type: "info",
     });
-    await commands.get("subagent-create")?.handler("scout", context);
+    await commands.get("subagent-create")?.handler("claude haiku", context);
     assert.deepEqual(notices.at(-1), {
-      message: "Usage: /subagent-create <name> <id> <prompt>",
+      message:
+        "Usage: /subagent-create <harness> <model> <thinking> <id> <prompt>",
       type: "error",
     });
 

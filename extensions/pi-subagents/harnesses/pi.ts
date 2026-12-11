@@ -16,7 +16,6 @@ import {
   type HarnessAdapter,
   type NormalizedRecord,
 } from "../protocol.ts";
-import { SUBAGENT_TOOLS } from "../tools.ts";
 
 type PiConfig = Extract<HarnessConfig, { harness: "pi" }>;
 
@@ -47,21 +46,13 @@ export function createPiAdapter(
     config.model,
     "--thinking",
     config.thinking,
-    "--append-system-prompt",
-    options.system,
   ];
+  if (options.system) args.push("--append-system-prompt", options.system);
   if (options.delegation) {
     args.push(
       "--extension",
       fileURLToPath(new URL("../bridge.ts", import.meta.url)),
     );
-  }
-  if (options.tools !== undefined) {
-    const tools: string[] = options.delegation
-      ? [...options.tools, ...SUBAGENT_TOOLS.map((tool) => tool.name)]
-      : options.tools;
-    if (tools.length === 0) args.push("--no-tools");
-    else args.push("--tools", [...new Set(tools)].join(","));
   }
   const http = options.delegation?.http();
   return {

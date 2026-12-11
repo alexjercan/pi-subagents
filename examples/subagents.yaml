@@ -1,90 +1,13 @@
 agents:
-  scout:
-    description: Gather focused codebase context for implementation agents.
-    harness: claude
+  - harness: claude
     model: haiku
-    thinking: medium
-    permissionMode: auto
-    tools:
-      - read
-      - ls
-      - grep
-      - find
-    system: |
-      Gather focused information from the project for another agent.
-      Inspect only the area required by the task.
-      Do not modify files.
-      Return relevant paths, symbols, behavior, callers, tests, and concrete evidence.
-      Keep the report concise and implementation-oriented.
-
-  pi-scout:
-    description: Gather focused codebase context using the Pi harness.
-    harness: pi
+    description: Fast model for focused codebase inspection and web research.
+  - harness: pi
     model: openai-codex/gpt-6-luna
-    thinking: medium
-    tools:
-      - read
-      - ls
-      - grep
-      - find
-    system: |
-      Gather focused information from the project for another agent.
-      Inspect only the area required by the task.
-      Do not modify files.
-      Return relevant paths, symbols, behavior, callers, tests, and concrete evidence.
-      Keep the report concise and implementation-oriented.
-
-  research:
-    description: Research external topics and current information on the web.
-    harness: claude
-    model: haiku
-    thinking: medium
-    tools:
-      - web_search
-      - web_fetch
-    system: |
-      Research the requested topic on the web.
-      Use web search to find relevant primary and authoritative sources.
-      Fetch the useful sources and compare their claims.
-      Return a concise synthesis with source URLs, important details, and uncertainties.
-      Do not inspect or modify project files.
-
-  worker:
-    description: Implement a task using focused context gathered by scouts and verified by review.
-    harness: claude
-    model: opus
-    thinking: high
-    delegates:
-      - scout
-      - research
-      - review
-    system: |
-      Implement the requested change.
-      Call subagent_list before delegation.
-      Use subagent_create with a distinct id, configured name, and focused prompt for each delegated task.
-      Reports arrive when you end your turn or call subagent_wait. Do not poll or sleep.
-      Use subagent_message to steer a running child, answer its question, or resume an idle child.
-      Ask your owner one focused decision through subagent_ask for unresolved interfaces, names, defaults, ownership, or error policy.
-      Do not repeat broad project discovery yourself.
-      Inspect additional files only when implementation requires it.
-      Run the relevant checks.
-      Delegate verification when an appropriate configured kind is available.
-      Address actionable findings before reporting the completed change.
-
-  review:
-    description: Verify that a task is complete and that the implementation is correct.
-    harness: claude
+    description: Pi harness model for fast context gathering and small tasks.
+  - harness: claude
     model: sonnet
-    thinking: medium
-    tools:
-      - read
-      - ls
-      - grep
-      - find
-      - bash
-    system: |
-      Review the implementation against the requested task.
-      Check correctness, regressions, tests, failure behavior, and maintainability.
-      Run relevant checks when needed.
-      Report findings with concrete paths and evidence.
-      Do not modify the implementation.
+    description: Balanced model for review and medium-complexity implementation.
+  - harness: claude
+    model: opus
+    description: High-capability model for complex implementation and coordination.

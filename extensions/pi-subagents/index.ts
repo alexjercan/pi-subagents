@@ -27,7 +27,7 @@ import {
 const DETAILS_HEIGHT = 20;
 
 interface SubagentDetails {
-  run?: Pick<AgentRunSnapshot, "id" | "agent">;
+  run?: Pick<AgentRunSnapshot, "id" | "harness" | "model" | "thinking">;
   inventory?: AgentInventory;
   error?: boolean;
 }
@@ -123,9 +123,9 @@ const renderers: ToolRenderers = {
   },
   subagent_create: {
     renderCall(args, theme) {
-      const { id, name } = args as Record<string, unknown>;
+      const { id, harness, model, thinking } = args as Record<string, unknown>;
       return new Text(
-        `${theme.fg("toolTitle", theme.bold("subagent_create"))} ${theme.fg("accent", String(id))} ${theme.fg("muted", String(name))}`,
+        `${theme.fg("toolTitle", theme.bold("subagent_create"))} ${theme.fg("accent", String(id))} ${theme.fg("muted", `${String(harness)}/${String(model)}`)} ${theme.fg("dim", `think:${String(thinking)}`)}`,
         0,
         0,
       );
@@ -138,7 +138,7 @@ const renderers: ToolRenderers = {
       const run = details?.run;
       if (!run) return new Text(fallback, 0, 0);
       return new Text(
-        `${theme.fg("success", "created")} ${theme.fg("accent", run.id)} ${theme.fg("muted", `(${run.agent})`)}`,
+        `${theme.fg("success", "created")} ${theme.fg("accent", run.id)} ${theme.fg("muted", `(${run.harness}/${run.model} think:${run.thinking})`)}`,
         0,
         0,
       );
@@ -151,14 +151,17 @@ const renderers: ToolRenderers = {
       const details = result.details as SubagentDetails | undefined;
       if (details?.error) return new Text(theme.fg("error", fallback), 0, 0);
       if (!details?.inventory) return new Text(fallback, 0, 0);
-      const kinds = details.inventory.kinds.map((kind) => kind.name);
-      const runs = details.inventory.runs.map(
-        (run) => `${run.id} (${run.name}) [${run.status}]`,
+      const models = details.inventory.models.map(
+        (entry) => `${entry.harness}/${entry.model}`,
       );
-      const kindLine = `${kinds.length} ${kinds.length === 1 ? "kind" : "kinds"}: ${kinds.join(", ") || "none"}`;
+      const runs = details.inventory.runs.map(
+        (run) =>
+          `${run.id} (${run.harness}/${run.model} think:${run.thinking}) [${run.status}]`,
+      );
+      const modelLine = `${models.length} ${models.length === 1 ? "model" : "models"}: ${models.join(", ") || "none"}`;
       const runLine = `${runs.length} ${runs.length === 1 ? "run" : "runs"}: ${runs.join(", ") || "none"}`;
       return new Text(
-        `${theme.fg("muted", kindLine)}\n${theme.fg("muted", runLine)}`,
+        `${theme.fg("muted", modelLine)}\n${theme.fg("muted", runLine)}`,
         0,
         0,
       );
@@ -250,7 +253,8 @@ export default function piSubagents(pi: ExtensionAPI): void {
     const runs = rootRuns(requireRuntime()).filter(selectable);
     if (runs.length === 0) throw new Error("No root subagents");
     const labels = runs.map(
-      (run) => `${run.id} (${run.agent}) [${run.status}]`,
+      (run) =>
+        `${run.id} (${run.harness}/${run.model} think:${run.thinking}) [${run.status}]`,
     );
     const chosen = await ctx.ui.select(title, labels);
     if (chosen === undefined) return undefined;
@@ -341,13 +345,24 @@ export default function piSubagents(pi: ExtensionAPI): void {
 
   command(
     "subagent-create",
-    "Create a root subagent: /subagent-create <name> <id> <prompt>",
+    "Create a root subagent: /subagent-create <harness> <model> <thinking> <id> <prompt>",
     async (args, ctx) => {
-      const [name, id, prompt] = words(args, 2);
-      if (!name || !id || !prompt)
-        throw new Error("Usage: /subagent-create <name> <id> <prompt>");
-      const run = await requireRuntime().create({ id, name, prompt });
-      ctx.ui.notify(`Created subagent ${run.id} using ${run.agent}`, "info");
+      const [harness, model, thinking, id, prompt] = words(args, 4);
+      if (!harness || !model || !thinking || !id || !prompt)
+        throw new Error(
+          "Usage: /subagent-create <harness> <model> <thinking> <id> <prompt>",
+        );
+      const run = await requireRuntime().create({
+        id,
+        harness,
+        model,
+        thinking,
+        prompt,
+      });
+      ctx.ui.notify(
+        `Created subagent ${run.id} using ${run.harness}/${run.model} (think:${run.thinking})`,
+        "info",
+      );
     },
   );
 
@@ -396,13 +411,23 @@ export default function piSubagents(pi: ExtensionAPI): void {
         case "subagent_create": {
           const run = await runtime.create({
             id: required(args, "id"),
-            name: required(args, "name"),
+            harness: required(args, "harness"),
+            model: required(args, "model"),
+            thinking: required(args, "thinking"),
             prompt: required(args, "prompt"),
           });
           return {
-            ...text(`Created subagent ${run.id} using ${run.agent}`, {
-              run: { id: run.id, agent: run.agent },
-            }),
+            ...text(
+              `Created subagent ${run.id} using ${run.harness}/${run.model} (think:${run.thinking})`,
+              {
+                run: {
+                  id: run.id,
+                  harness: run.harness,
+                  model: run.model,
+                  thinking: run.thinking,
+                },
+              },
+            ),
             terminate: true,
           };
         }

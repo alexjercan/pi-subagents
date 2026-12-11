@@ -1,3 +1,4 @@
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type TObject, type TSchema } from "typebox";
 import {
@@ -25,7 +26,9 @@ function parameters(fields: Record<string, ToolField>): TObject {
       ? Type.Array(Type.String({ minLength: 1 }), {
           description: field.description,
         })
-      : Type.String({ minLength: 1, description: field.description });
+      : field.enum
+        ? StringEnum(field.enum, { description: field.description })
+        : Type.String({ minLength: 1, description: field.description });
     properties[name] = field.optional ? Type.Optional(base) : base;
   }
   return Type.Object(properties);

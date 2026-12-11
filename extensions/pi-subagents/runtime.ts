@@ -1,17 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import {
-  loadAgentProfiles,
-  type AgentProfile,
-  type LoadAgentProfilesOptions,
+  loadModelCatalog,
+  type LoadModelCatalogOptions,
+  type ModelCatalogEntry,
 } from "./config.ts";
 import {
+  buildHarnessConfig,
   harnessSession,
   spawnHarness,
   type HarnessConfig,
   type HarnessEvent,
+  type HarnessKind,
   type HarnessRun,
   type HarnessUsage,
+  type ThinkingLevel,
 } from "./harness.ts";
 import {
   createDelegationHost,
@@ -40,10 +43,9 @@ export interface AgentRunSnapshot {
   runId: string;
   id: string;
   parentRunId?: string;
-  agent: string;
-  harness: HarnessConfig["harness"];
+  harness: HarnessKind;
   model: string;
-  thinking: HarnessConfig["thinking"];
+  thinking: ThinkingLevel;
   pid: number;
   status: AgentRunStatus;
   question?: string;
@@ -56,17 +58,17 @@ export interface AgentRunSnapshot {
   error?: string;
 }
 
-export interface AgentKind {
-  name: string;
-  description: string;
-  harness: HarnessConfig["harness"];
+export interface CatalogModel {
+  harness: HarnessKind;
   model: string;
-  thinking: HarnessConfig["thinking"];
+  description?: string;
 }
 
 export interface OwnedAgentRun {
   id: string;
-  name: string;
+  harness: HarnessKind;
+  model: string;
+  thinking: ThinkingLevel;
   status: AgentRunStatus;
   question?: string;
   report?: string;
@@ -74,13 +76,15 @@ export interface OwnedAgentRun {
 }
 
 export interface AgentInventory {
-  kinds: AgentKind[];
+  models: CatalogModel[];
   runs: OwnedAgentRun[];
 }
 
 export interface StartAgentRequest {
   id: string;
-  name: string;
+  harness: string;
+  model: string;
+  thinking: string;
   prompt: string;
   parentRunId?: string;
 }
@@ -120,9 +124,9 @@ export interface SubagentLogEntry {
   runId: string;
   id: string;
   parentRunId?: string;
-  agent: string;
-  harness: HarnessConfig["harness"];
+  harness: HarnessKind;
   model: string;
+  thinking: ThinkingLevel;
   event: SubagentLogEvent;
   text?: string;
   usage?: AgentUsage;
@@ -130,7 +134,7 @@ export interface SubagentLogEntry {
   session?: string;
 }
 
-export interface CreateAgentRuntimeOptions extends LoadAgentProfilesOptions {
+export interface CreateAgentRuntimeOptions extends LoadModelCatalogOptions {
   sessionsDir: string;
   onUpdate?: (runs: AgentRunSnapshot[]) => void;
   onRootMessage?: (message: string) => void | Promise<void>;
@@ -191,13 +195,13 @@ function live(snapshot: AgentRunSnapshot): boolean {
   return snapshot.status === "running" || snapshot.status === "waiting";
 }
 
-function kind(profile: AgentProfile): AgentKind {
+function catalogModel(entry: ModelCatalogEntry): CatalogModel {
   return {
-    name: profile.name,
-    description: profile.description,
-    harness: profile.config.harness,
-    model: profile.config.model,
-    thinking: profile.config.thinking,
+    harness: entry.harness,
+    model: entry.model,
+    ...(entry.description === undefined
+      ? {}
+      : { description: entry.description }),
   };
 }
 
@@ -205,7 +209,7 @@ export async function createAgentRuntime(
   options: CreateAgentRuntimeOptions,
 ): Promise<AgentRuntime> {
   const snapshots = new Map<string, AgentRunSnapshot>();
-  const profilesByRun = new Map<string, AgentProfile>();
+  const configsByRun = new Map<string, HarnessConfig>();
   const active = new Map<string, HarnessRun>();
   const grants = new Map<string, DelegationGrant>();
   const questions = new Map<string, PendingQuestion>();
@@ -240,9 +244,9 @@ export async function createAgentRuntime(
       ...(snapshot.parentRunId === undefined
         ? {}
         : { parentRunId: snapshot.parentRunId }),
-      agent: snapshot.agent,
       harness: snapshot.harness,
       model: snapshot.model,
+      thinking: snapshot.thinking,
       event,
       ...(text === undefined ? {} : { text }),
       usage: { ...snapshot.usage },
@@ -379,27 +383,25 @@ export async function createAgentRuntime(
     settledOwners.delete(runId);
     return true;
   };
-  const profiles = () => loadAgentProfiles(options);
-  const allowedProfiles = async (ownerRunId?: string) => {
-    const loaded = await profiles();
-    if (!ownerRunId) return loaded;
-    const owner = snapshots.get(ownerRunId);
-    if (!owner) throw new Error("Unknown subagent owner");
-    const ownerProfile = loaded.find((profile) => profile.name === owner.agent);
-    const allowed = new Set(ownerProfile?.delegates ?? []);
-    return loaded.filter((profile) => allowed.has(profile.name));
+  const catalog = () => loadModelCatalog(options);
+  const allowedModels = async (ownerRunId?: string) => {
+    if (ownerRunId && !snapshots.has(ownerRunId))
+      throw new Error("Unknown subagent owner");
+    return await catalog();
   };
 
   const ownedRun = (snapshot: AgentRunSnapshot): OwnedAgentRun => ({
     id: snapshot.id,
-    name: snapshot.agent,
+    harness: snapshot.harness,
+    model: snapshot.model,
+    thinking: snapshot.thinking,
     status: snapshot.status,
     ...(snapshot.question === undefined ? {} : { question: snapshot.question }),
     ...(snapshot.report === undefined ? {} : { report: snapshot.report }),
     ...(snapshot.error === undefined ? {} : { error: snapshot.error }),
   });
   const inventory = async (ownerRunId?: string): Promise<AgentInventory> => ({
-    kinds: (await allowedProfiles(ownerRunId)).map(kind),
+    models: (await allowedModels(ownerRunId)).map(catalogModel),
     runs: children(ownerRunId)
       .filter((snapshot) => live(snapshot) || snapshot.status === "idle")
       .map(ownedRun),
@@ -509,9 +511,9 @@ export async function createAgentRuntime(
       return;
     }
     if (snapshot.status === "idle") {
-      const profile = profilesByRun.get(snapshot.runId);
-      if (!profile) throw new Error(`Unknown subagent profile for ${id}`);
-      spawn(snapshot, profile, value, true);
+      const config = configsByRun.get(snapshot.runId);
+      if (!config) throw new Error(`Unknown subagent configuration for ${id}`);
+      spawn(snapshot, config, value, true);
       log(snapshot, "resume", value);
       emit();
       return;
@@ -584,7 +586,7 @@ export async function createAgentRuntime(
 
   const settle = async (
     snapshot: AgentRunSnapshot,
-    profile: AgentProfile,
+    config: HarnessConfig,
     run: HarnessRun,
   ) => {
     const runId = snapshot.runId;
@@ -594,8 +596,8 @@ export async function createAgentRuntime(
       snapshot.error = error;
     };
     try {
-      if (profile.config.harness !== "agy")
-        snapshot.session = await harnessSession(profile.config, {
+      if (config.harness !== "agy")
+        snapshot.session = await harnessSession(config, {
           cwd: options.cwd,
           runId,
           sessionsDir: options.sessionsDir,
@@ -644,15 +646,12 @@ export async function createAgentRuntime(
 
   const spawn = (
     snapshot: AgentRunSnapshot,
-    profile: AgentProfile,
+    config: HarnessConfig,
     prompt: string,
     resume: boolean,
   ) => {
     const runId = snapshot.runId;
-    const delegating = profile.delegates.length > 0;
-    const grant = delegating
-      ? (grants.get(runId) ?? host.grant(runId, profile.delegates))
-      : undefined;
+    const grant = grants.get(runId) ?? host.grant(runId);
     let harnessRun: HarnessRun;
     try {
       harnessRun = spawnHarness(
@@ -662,16 +661,12 @@ export async function createAgentRuntime(
           runId,
           resume,
           sessionsDir: options.sessionsDir,
-          agySessionId:
-            profile.config.harness === "agy" ? snapshot.session : undefined,
+          agySessionId: config.harness === "agy" ? snapshot.session : undefined,
         },
-        profile.config,
+        config,
         {
-          system: delegating
-            ? `${profile.system}\n\n${DELEGATION_GUIDANCE}`
-            : profile.system,
-          tools: profile.tools,
-          ...(grant ? { delegation: grant } : {}),
+          system: DELEGATION_GUIDANCE,
+          delegation: grant,
           onTurnSettled: () => turnSettled(runId),
           onSessionId: (sessionId) => {
             snapshot.session = sessionId;
@@ -687,42 +682,55 @@ export async function createAgentRuntime(
         },
       );
     } catch (error) {
-      grant?.revoke();
+      grant.revoke();
       grants.delete(runId);
       throw error;
     }
-    if (grant) grants.set(runId, grant);
+    grants.set(runId, grant);
     snapshot.pid = harnessRun.pid;
     snapshot.status = "running";
     snapshot.endedAt = undefined;
     snapshot.report = undefined;
     snapshot.error = undefined;
     active.set(runId, harnessRun);
-    void settle(snapshot, profile, harnessRun);
+    void settle(snapshot, config, harnessRun);
   };
 
   const create = async (
     request: StartAgentRequest,
   ): Promise<AgentRunSnapshot> => {
     if (!request.id) throw new Error("Subagent id must be a non-empty string");
-    if (!request.name)
-      throw new Error("Subagent name must be a non-empty string");
+    if (!request.harness)
+      throw new Error("Subagent harness must be a non-empty string");
+    if (!request.model)
+      throw new Error("Subagent model must be a non-empty string");
+    if (!request.thinking)
+      throw new Error("Subagent thinking must be a non-empty string");
     if (!request.prompt)
       throw new Error("Subagent prompt must be a non-empty string");
     if (child(request.parentRunId, request.id))
       throw new Error(`Duplicate directly owned subagent id ${request.id}`);
-    const allowed = await allowedProfiles(request.parentRunId);
+    const allowed = await allowedModels(request.parentRunId);
     if (request.parentRunId && stopping.has(request.parentRunId))
       throw new Error("Agent is not running");
-    const profile = allowed.find(
-      (candidate) => candidate.name === request.name,
+    const entry = allowed.find(
+      (candidate) =>
+        candidate.harness === request.harness &&
+        candidate.model === request.model,
     );
-    if (!profile) {
-      const names = allowed.map((candidate) => candidate.name).join(", ");
+    if (!entry) {
+      const models = allowed
+        .map((candidate) => `${candidate.harness}/${candidate.model}`)
+        .join(", ");
       throw new Error(
-        `Unknown or disallowed agent ${request.name}. Available agents: ${names || "none"}`,
+        `Unknown model ${request.harness}/${request.model}. Available models: ${models || "none"}`,
       );
     }
+    const config = buildHarnessConfig(
+      entry.harness,
+      entry.model,
+      request.thinking,
+    );
 
     const runId = randomUUID();
     await mkdir(options.sessionsDir, { recursive: true });
@@ -730,10 +738,9 @@ export async function createAgentRuntime(
       runId,
       id: request.id,
       parentRunId: request.parentRunId,
-      agent: request.name,
-      harness: profile.config.harness,
-      model: profile.config.model,
-      thinking: profile.config.thinking,
+      harness: config.harness,
+      model: config.model,
+      thinking: config.thinking,
       pid: 0,
       status: "running",
       startedAt: Date.now(),
@@ -744,15 +751,15 @@ export async function createAgentRuntime(
         cacheWriteTokens: 0,
       },
       events: [],
-      session: await harnessSession(profile.config, {
+      session: await harnessSession(config, {
         cwd: options.cwd,
         runId,
         sessionsDir: options.sessionsDir,
       }),
     };
-    spawn(snapshot, profile, request.prompt, false);
+    spawn(snapshot, config, request.prompt, false);
     snapshots.set(runId, snapshot);
-    profilesByRun.set(runId, profile);
+    configsByRun.set(runId, config);
     log(snapshot, "create", request.prompt);
     emit();
     return {
@@ -763,8 +770,15 @@ export async function createAgentRuntime(
   };
 
   host = await createDelegationHost({
-    async create(callerRunId, id, name, prompt) {
-      await create({ id, name, prompt, parentRunId: callerRunId });
+    async create(callerRunId, id, harness, model, thinking, prompt) {
+      await create({
+        id,
+        harness,
+        model,
+        thinking,
+        prompt,
+        parentRunId: callerRunId,
+      });
       const snapshot = child(callerRunId, id);
       if (!snapshot) throw new Error(`Unknown directly owned subagent ${id}`);
       return ownedRun(snapshot);

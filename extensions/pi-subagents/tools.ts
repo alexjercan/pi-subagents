@@ -5,6 +5,7 @@ import type {
   ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
+import { HARNESSES, THINKING_LEVELS } from "./protocol.ts";
 
 const PROGRESS_INTERVAL_MS = 30000;
 
@@ -18,6 +19,7 @@ export type SubagentToolName =
 
 export interface ToolField {
   description: string;
+  enum?: readonly string[];
   list?: true;
   optional?: true;
 }
@@ -51,14 +53,15 @@ export type ToolCall = (
 
 export interface Grant {
   callerRunId: string;
-  agents: Set<string>;
 }
 
 export interface DelegationOperations {
   create(
     callerRunId: string,
     id: string,
-    name: string,
+    harness: string,
+    model: string,
+    thinking: string,
     prompt: string,
   ): Promise<unknown>;
   message(callerRunId: string, id: string, message: string): Promise<unknown>;
@@ -81,7 +84,7 @@ const TASK_ROUTING_GUIDANCE = [
   "Do not forward a user message merely because a worker is active.",
   "Use subagent_message only to answer that child's question, correct its work, change its existing task, or request specific evidence it owns that you need for your answer.",
   "An idle child is not available for a new assignment. Resume it only for the task it already worked on, including feedback, requested revisions, or review of that work.",
-  "For a different task, do it yourself or create a separate child with a new ID and a focused prompt, even if an idle child has the right profile. If it is unclear whether this is the same task, do not reuse the child. Do not forward the user's entire request when asking for evidence.",
+  "For a different task, do it yourself or create a separate child with a new ID and a focused prompt, even if an idle child uses the same model. If it is unclear whether this is the same task, do not reuse the child. Do not forward the user's entire request when asking for evidence.",
   "A new user request does not cancel or redirect existing work unless the user says so.",
 ].join(" ");
 
@@ -96,7 +99,11 @@ export const DELEGATION_GUIDANCE = [
 function zodShape(fields: Record<string, ToolField>): z.ZodRawShape {
   const shape: Record<string, z.ZodType> = {};
   for (const [name, field] of Object.entries(fields)) {
-    const base = field.list ? z.array(z.string().min(1)) : z.string().min(1);
+    const base = field.list
+      ? z.array(z.string().min(1))
+      : field.enum
+        ? z.enum(field.enum as [string, ...string[]])
+        : z.string().min(1);
     const described = base.describe(field.description);
     shape[name] = field.optional ? described.optional() : described;
   }
@@ -116,12 +123,23 @@ export const SUBAGENT_TOOLS: readonly ToolSpec[] = [
   spec(
     "subagent_create",
     "Subagent Create",
-    `Create a configured direct child and return immediately. Its report or question arrives when you end your turn or call subagent_wait. Never sleep or poll for a child. ${TASK_ROUTING_GUIDANCE}`,
+    `Create a direct child from the configured model catalog and return immediately. Its report or question arrives when you end your turn or call subagent_wait. Never sleep or poll for a child. ${TASK_ROUTING_GUIDANCE}`,
     {
       id: {
         description: "Child identifier, unique among your direct children",
       },
-      name: { description: "Configured agent kind" },
+      harness: {
+        description: "Configured harness for the child",
+        enum: HARNESSES,
+      },
+      model: {
+        description: "Configured model identifier for the harness",
+      },
+      thinking: {
+        description:
+          "Thinking level for this child; must be supported by the selected harness",
+        enum: THINKING_LEVELS,
+      },
       prompt: {
         description:
           "Initial prompt. Write clear instructions with complete sentences and normal spacing, not compressed internal notes. Give one coherent task. Separate required changes, constraints, and open questions. Distinguish decisions from suggestions. Include speculative alternatives only when exploration is the task. If requirements conflict, ask the child to report the conflict before editing. Preserve exact identifiers, paths, and commands. Never remove spaces or grammar to save tokens.",
@@ -155,7 +173,7 @@ export const SUBAGENT_TOOLS: readonly ToolSpec[] = [
   spec(
     "subagent_list",
     "Subagent List",
-    "List the agent kinds you may create and your direct children that are running, waiting, or idle, with the report of each idle child.",
+    "List the configured models you may create and your direct children that are running, waiting, or idle, with the report of each idle child.",
     {},
   ),
   spec(
@@ -256,17 +274,15 @@ export function createToolServer(
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ): Promise<unknown> => {
     switch (name) {
-      case "subagent_create": {
-        const kind = stringArgument(args, "name");
-        if (!grant.agents.has(kind))
-          throw new Error(`Agent ${kind} is not an allowed delegate`);
+      case "subagent_create":
         return await operations.create(
           grant.callerRunId,
           stringArgument(args, "id"),
-          kind,
+          stringArgument(args, "harness"),
+          stringArgument(args, "model"),
+          stringArgument(args, "thinking"),
           stringArgument(args, "prompt"),
         );
-      }
       case "subagent_message":
         return await operations.message(
           grant.callerRunId,

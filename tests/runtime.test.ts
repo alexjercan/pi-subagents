@@ -25,6 +25,7 @@ function fileText(path: string): string {
 
 interface Fixture {
   root: string;
+  agentDir: string;
   cwd: string;
   sessionsDir: string;
   rootMessages: string[];
@@ -35,7 +36,7 @@ interface Fixture {
 }
 
 async function fixtureRuntime(
-  profiles: string,
+  catalog: string,
   executables: Record<string, string>,
   options: {
     onRootQuestion?: (id: string, prompt: string) => void | Promise<void>;
@@ -49,7 +50,7 @@ async function fixtureRuntime(
   const sessionsDir = join(root, "sessions");
   await mkdir(agentDir, { recursive: true });
   await mkdir(cwd, { recursive: true });
-  await writeFile(join(agentDir, "subagents.yaml"), profiles);
+  await writeFile(join(agentDir, "subagents.yaml"), catalog);
   const bin = await installExecutables(executables);
   const rootMessages: string[] = [];
   const rootQuestions: Array<{ id: string; prompt: string }> = [];
@@ -72,6 +73,7 @@ async function fixtureRuntime(
   });
   return {
     root,
+    agentDir,
     cwd,
     sessionsDir,
     rootMessages,
@@ -86,53 +88,81 @@ async function fixtureRuntime(
   };
 }
 
-const scoutProfile = `  scout:
+const claudeCatalog = `agents:
+  - harness: claude
+    model: haiku
     description: Inspect.
-    harness: claude
-    model: haiku
-    thinking: medium
-    system: Inspect.
-`;
-
-const askingScoutProfiles = `  helper:
-    description: Help.
-    harness: claude
-    model: haiku
-    thinking: medium
-    system: Help.
-  scout:
-    description: Inspect.
-    harness: claude
-    model: haiku
-    thinking: medium
-    delegates: [helper]
-    system: Inspect.
-`;
-
-const workerWithScout = (
-  harness: "claude" | "pi" = "claude",
-  scout: string = scoutProfile,
-) => `agents:
-${scout}  worker:
+  - harness: claude
+    model: sonnet
+    description: Coordinate.
+  - harness: claude
+    model: opus
     description: Implement.
-    harness: ${harness}
-    model: ${harness === "pi" ? "openai/gpt-test" : "opus"}
-    thinking: medium
-    delegates: [scout]
-    system: Delegate.
 `;
 
-const leafWorker = (harness: "claude" | "pi") => `agents:
-  worker:
-    description: Work.
-    harness: ${harness}
+const mixedCatalog = `agents:
+  - harness: claude
+    model: haiku
+    description: Inspect.
+  - harness: pi
+    model: openai/gpt-test
+    description: Implement.
+`;
+
+const singleModelCatalog = (harness: "claude" | "pi") => `agents:
+  - harness: ${harness}
     model: ${harness === "pi" ? "openai/gpt-test" : "haiku"}
-    thinking: medium
-    system: Work.
+    description: Work.
 `;
 
-test("Nested delegation returns promptly, pushes child reports, and gives scouts no delegation", async () => {
-  const fixture = await fixtureRuntime(workerWithScout(), {});
+test("Create rejects uncataloged models and unsupported thinking levels", async () => {
+  const fixture = await fixtureRuntime(
+    `agents:
+  - harness: claude
+    model: opus
+  - harness: agy
+    model: gemini-4-neon
+`,
+    {},
+  );
+  try {
+    await assert.rejects(
+      fixture.runtime.create({
+        id: "missing",
+        harness: "claude",
+        model: "haiku",
+        thinking: "medium",
+        prompt: "Inspect",
+      }),
+      /Unknown model claude\/haiku\. Available models: claude\/opus, agy\/gemini-4-neon/,
+    );
+    await assert.rejects(
+      fixture.runtime.create({
+        id: "bad-claude-think",
+        harness: "claude",
+        model: "opus",
+        thinking: "minimal",
+        prompt: "Implement",
+      }),
+      /Thinking minimal is not supported by claude/,
+    );
+    await assert.rejects(
+      fixture.runtime.create({
+        id: "bad-agy-think",
+        harness: "agy",
+        model: "gemini-4-neon",
+        thinking: "max",
+        prompt: "Implement",
+      }),
+      /Thinking max is not supported by agy/,
+    );
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+test("Nested delegation returns promptly, pushes child reports, and scopes MCP per owner", async () => {
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const release = join(fixture.root, "release");
   const started = join(fixture.root, "started");
   const notifications = join(fixture.root, "notifications");
@@ -142,8 +172,8 @@ if (model === "haiku") {
   onPrompt(async (content) => {
     if (content === "Find the implementation") {
       while (!existsSync(${JSON.stringify(release)})) await sleep(5);
-      const probe = await mcp.call("subagent_list", {}).catch((error) => error.message);
-      await result("scout report; tools: " + probe);
+      const probe = await mcp.call("subagent_list", {});
+      await result("scout report; list: " + probe.text);
       return;
     }
     await result("brief report");
@@ -155,8 +185,8 @@ if (model === "haiku") {
       await result(content);
       return;
     }
-    const brief = await mcp.call("subagent_create", { id: "brief", name: "scout", prompt: "Find the brief" });
-    const code = await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Find the implementation" });
+    const brief = await mcp.call("subagent_create", { id: "brief", harness: "claude", model: "haiku", thinking: "low", prompt: "Find the brief" });
+    const code = await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "medium", prompt: "Find the implementation" });
     const listed = await mcp.call("subagent_list", {});
     writeFileSync(${JSON.stringify(started)}, JSON.stringify({ brief: JSON.parse(brief.text), child: JSON.parse(code.text), inventory: JSON.parse(listed.text) }));
     await result("Delegated scout");
@@ -168,7 +198,9 @@ if (model === "haiku") {
     const { runtime } = fixture;
     const worker = await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "high",
       prompt: "Implement the change",
     });
     assert.equal(worker.status, "running");
@@ -189,25 +221,42 @@ if (model === "haiku") {
         .map((run) => run.id),
       ["brief", "code"],
     );
-    assert.equal(
-      scout?.report,
-      "scout report; tools: fixture has no MCP server",
+    const scoutInventory = JSON.parse(
+      (scout?.report ?? "").replace("scout report; list: ", ""),
+    ) as {
+      models: Array<{ harness: string; model: string }>;
+      runs: unknown[];
+    };
+    assert.deepEqual(
+      scoutInventory.models.map((entry) => `${entry.harness}/${entry.model}`),
+      ["claude/haiku", "claude/sonnet", "claude/opus"],
     );
+    assert.deepEqual(scoutInventory.runs, []);
     const initial = JSON.parse(await readFile(started, "utf8")) as {
-      child: { id: string; status: string };
+      child: {
+        id: string;
+        harness: string;
+        model: string;
+        thinking: string;
+        status: string;
+      };
       inventory: {
-        kinds: Array<{ name: string }>;
+        models: Array<{ harness: string; model: string }>;
         runs: Array<{ id: string }>;
       };
     };
     assert.deepEqual(initial.child, {
       id: "code",
-      name: "scout",
+      harness: "claude",
+      model: "haiku",
+      thinking: "medium",
       status: "running",
     });
     assert.deepEqual(
-      initial.inventory.kinds.map((agent) => agent.name),
-      ["scout"],
+      initial.inventory.models.map(
+        (entry) => `${entry.harness}/${entry.model}`,
+      ),
+      ["claude/haiku", "claude/sonnet", "claude/opus"],
     );
     assert.ok(initial.inventory.runs.some((run) => run.id === "code"));
     const delivered = await readFile(notifications, "utf8");
@@ -223,8 +272,8 @@ if (model === "haiku") {
     );
     const inventory = await runtime.inventory();
     assert.deepEqual(
-      inventory.kinds.map((agent) => agent.name),
-      ["scout", "worker"],
+      inventory.models.map((entry) => `${entry.harness}/${entry.model}`),
+      ["claude/haiku", "claude/sonnet", "claude/opus"],
     );
     assert.deepEqual(
       inventory.runs.map((run) => [run.id, run.status]),
@@ -238,7 +287,7 @@ if (model === "haiku") {
 });
 
 test("subagent_wait returns the first child notice and consumed notices are not re-delivered", async () => {
-  const fixture = await fixtureRuntime(workerWithScout(), {});
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const release = join(fixture.root, "release");
   const log = join(fixture.root, "log");
   const executables = await installExecutables({
@@ -257,8 +306,8 @@ if (model === "haiku") {
     }
     const empty = await mcp.call("subagent_wait", {});
     appendFileSync(${JSON.stringify(log)}, "empty:" + empty.text + "\\n");
-    await mcp.call("subagent_create", { id: "fast", name: "scout", prompt: "fast" });
-    await mcp.call("subagent_create", { id: "slow", name: "scout", prompt: "slow" });
+    await mcp.call("subagent_create", { id: "fast", harness: "claude", model: "haiku", thinking: "low", prompt: "fast" });
+    await mcp.call("subagent_create", { id: "slow", harness: "claude", model: "haiku", thinking: "low", prompt: "slow" });
     const unknown = await mcp.call("subagent_wait", { ids: ["missing"] });
     appendFileSync(${JSON.stringify(log)}, "unknown:" + unknown.text + "\\n");
     const waited = await mcp.call("subagent_wait", {});
@@ -270,7 +319,13 @@ if (model === "haiku") {
   });
   try {
     const { runtime } = fixture;
-    await runtime.create({ id: "owner", name: "worker", prompt: "Own" });
+    await runtime.create({
+      id: "owner",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
+      prompt: "Own",
+    });
     await until(() => /^wait:/m.test(fileText(log)));
     const beforeRelease = await readFile(log, "utf8");
     assert.match(beforeRelease, /^empty:No directly owned subagents$/m);
@@ -298,12 +353,9 @@ test(
   async (t) => {
     const fixture = await fixtureRuntime(
       `agents:
-  worker-neon:
-    description: Work.
-    harness: agy
+  - harness: agy
     model: gemini-4-neon
-    thinking: high
-    system: Work.
+    description: Work.
 `,
       {
         agy: agyFixture(`
@@ -315,7 +367,9 @@ onPrompt((prompt) => chunk("report for " + prompt));
     const { runtime } = fixture;
     const created = await runtime.create({
       id: "neon",
-      name: "worker-neon",
+      harness: "agy",
+      model: "gemini-4-neon",
+      thinking: "high",
       prompt: "first",
     });
     assert.equal(created.session, undefined);
@@ -339,8 +393,8 @@ onPrompt((prompt) => chunk("report for " + prompt));
 );
 
 for (const harness of ["claude", "pi"] as const) {
-  test(`An idle ${harness} child keeps its session, resumes on a message, and stops`, async () => {
-    const fixture = await fixtureRuntime(leafWorker(harness), {});
+  test(`An idle ${harness} child keeps its session and config, resumes on a message, and stops`, async () => {
+    const fixture = await fixtureRuntime(singleModelCatalog(harness), {});
     const argsLog = join(fixture.root, "args");
     const source = `
 appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + "\\n");
@@ -354,11 +408,14 @@ onPrompt(async (content) => {
     const executables = await installExecutables({
       [harness]: harness === "pi" ? piFixture(source) : claudeFixture(source),
     });
+    const model = harness === "pi" ? "openai/gpt-test" : "haiku";
     try {
       const { runtime } = fixture;
       const created = await runtime.create({
         id: "w",
-        name: "worker",
+        harness,
+        model,
+        thinking: "high",
         prompt: "first",
       });
       await until(() => fixture.run("w")?.status === "idle");
@@ -383,8 +440,16 @@ onPrompt(async (content) => {
       assert.equal(idle?.session, expectedSession);
       if (harness === "pi") assert.ok(existsSync(expectedSession));
       assert.deepEqual((await runtime.inventory()).runs, [
-        { id: "w", name: "worker", status: "idle", report: "report for first" },
+        {
+          id: "w",
+          harness,
+          model,
+          thinking: "high",
+          status: "idle",
+          report: "report for first",
+        },
       ]);
+      await writeFile(join(fixture.agentDir, "subagents.yaml"), "agents: []\n");
       await runtime.message(undefined, "w", "second");
       const resumed = fixture.run("w");
       assert.equal(resumed?.status, "running");
@@ -402,30 +467,44 @@ onPrompt(async (content) => {
         .map((line) => JSON.parse(line) as string[]);
       assert.equal(invocations.length, 2);
       if (harness === "claude") {
-        assert.deepEqual(invocations[0]?.slice(0, 3), [
+        assert.deepEqual(invocations[0]?.slice(0, 7), [
           "--print",
           "--session-id",
           created.runId,
+          "--model",
+          model,
+          "--effort",
+          "high",
         ]);
-        assert.deepEqual(invocations[1]?.slice(0, 3), [
+        assert.deepEqual(invocations[1]?.slice(0, 7), [
           "--print",
           "--resume",
           created.runId,
+          "--model",
+          model,
+          "--effort",
+          "high",
         ]);
       } else {
         for (const invocation of invocations)
-          assert.deepEqual(invocation.slice(0, 6), [
+          assert.deepEqual(invocation.slice(0, 10), [
             "--mode",
             "rpc",
             "--session-id",
             created.runId,
             "--session-dir",
             fixture.sessionsDir,
+            "--model",
+            model,
+            "--thinking",
+            "high",
           ]);
       }
       assert.deepEqual(await runtime.stop(undefined, "w"), {
         id: "w",
-        name: "worker",
+        harness,
+        model,
+        thinking: "high",
         status: "stopped",
         report: "report for second",
       });
@@ -447,14 +526,14 @@ onPrompt(async (content) => {
 }
 
 test("An owner that exits before its child finishes fails and stops the child", async () => {
-  const fixture = await fixtureRuntime(workerWithScout(), {});
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({
     claude: claudeFixture(`
 if (model === "haiku") {
   onPrompt(async () => undefined);
 } else {
   onPrompt(async () => {
-    await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect" });
+    await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
     await result("Owner exited early");
     process.exit(0);
   });
@@ -464,7 +543,9 @@ if (model === "haiku") {
   try {
     const worker = await fixture.runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Delegate",
     });
     await until(() => fixture.run("implementation")?.status !== "running");
@@ -493,13 +574,12 @@ if (model === "haiku") {
 test("Pi worker delegates to an allowed Claude child", async () => {
   const fixture = await fixtureRuntime(
     `agents:
-${scoutProfile}  worker-sol:
-    description: Implement.
-    harness: pi
+  - harness: claude
+    model: haiku
+    description: Inspect.
+  - harness: pi
     model: openai-codex/gpt-5.6-sol
-    thinking: high
-    delegates: [scout]
-    system: Delegate before implementing.
+    description: Implement.
 `,
     {},
   );
@@ -516,7 +596,7 @@ if (model !== "openai-codex/gpt-5.6-sol" || args[args.indexOf("--thinking") + 1]
 onPrompt(async (content) => {
   let output = content;
   if (!content.startsWith("Subagent ")) {
-    const created = await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect the change" });
+    const created = await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "medium", prompt: "Inspect the change" });
     output = created.text;
   }
   await result(JSON.stringify(output));
@@ -527,7 +607,9 @@ onPrompt(async (content) => {
   try {
     const worker = await fixture.runtime.create({
       id: "implementation",
-      name: "worker-sol",
+      harness: "pi",
+      model: "openai-codex/gpt-5.6-sol",
+      thinking: "high",
       prompt: "Implement the change",
     });
     await until(() => fixture.run("implementation")?.status !== "running");
@@ -536,7 +618,9 @@ onPrompt(async (content) => {
     const child = fixture.runtime
       .list()
       .find((run) => run.parentRunId === worker.runId);
-    assert.equal(child?.agent, "scout");
+    assert.equal(child?.harness, "claude");
+    assert.equal(child?.model, "haiku");
+    assert.equal(child?.thinking, "medium");
     assert.equal(child?.report, "scout report");
     assert.match(idleWorker?.report ?? "", /scout report/);
   } finally {
@@ -547,7 +631,7 @@ onPrompt(async (content) => {
 
 for (const harness of ["claude", "pi"] as const) {
   test(`Stopping a ${harness} harness that exits cleanly without settlement marks it stopped`, async () => {
-    const fixture = await fixtureRuntime(leafWorker(harness), {});
+    const fixture = await fixtureRuntime(singleModelCatalog(harness), {});
     const ready = join(fixture.root, "ready");
     const source = `
 process.on("SIGTERM", () => process.exit(0));
@@ -556,16 +640,25 @@ onPrompt(async () => writeFileSync(${JSON.stringify(ready)}, ""));
     const executables = await installExecutables({
       [harness]: harness === "pi" ? piFixture(source) : claudeFixture(source),
     });
+    const model = harness === "pi" ? "openai/gpt-test" : "haiku";
     try {
       await fixture.runtime.create({
         id: "implementation",
-        name: "worker",
+        harness,
+        model,
+        thinking: "medium",
         prompt: "Wait",
       });
       await until(() => existsSync(ready));
       assert.deepEqual(
         await fixture.runtime.stop(undefined, "implementation"),
-        { id: "implementation", name: "worker", status: "stopped" },
+        {
+          id: "implementation",
+          harness,
+          model,
+          thinking: "medium",
+          status: "stopped",
+        },
       );
       await until(() => fixture.rootMessages.length > 0);
       assert.equal(
@@ -580,17 +673,7 @@ onPrompt(async () => writeFileSync(${JSON.stringify(ready)}, ""));
 }
 
 test("Stopping a direct running child stops it and wakes the root", async () => {
-  const fixture = await fixtureRuntime(
-    `agents:
-  worker:
-    description: Implement.
-    harness: claude
-    model: opus
-    thinking: medium
-    system: Work until stopped.
-`,
-    {},
-  );
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({
     claude: claudeFixture(`onPrompt(async () => undefined);`),
   });
@@ -598,7 +681,9 @@ test("Stopping a direct running child stops it and wakes the root", async () => 
     const { runtime } = fixture;
     const worker = await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await assert.rejects(
@@ -611,7 +696,9 @@ test("Stopping a direct running child stops it and wakes the root", async () => 
     );
     assert.deepEqual(await runtime.stop(undefined, "implementation"), {
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       status: "stopped",
     });
     await until(() => fixture.rootMessages.length > 0);
@@ -630,17 +717,14 @@ test("Stopping a direct running child stops it and wakes the root", async () => 
 });
 
 test("Stopping a waiting direct child clears its question and stops its running child", async () => {
-  const fixture = await fixtureRuntime(
-    workerWithScout("claude", askingScoutProfiles),
-    {},
-  );
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({
     claude: claudeFixture(`
 if (model === "haiku") {
   onPrompt(async () => undefined);
 } else {
   onPrompt(async () => {
-    void mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect" }).catch(() => undefined);
+    void mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" }).catch(() => undefined);
     await mcp.call("subagent_ask", { prompt: "Which API?" });
   });
 }
@@ -650,7 +734,9 @@ if (model === "haiku") {
     const { runtime } = fixture;
     const worker = await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     const scout = () =>
@@ -662,7 +748,9 @@ if (model === "haiku") {
     );
     assert.deepEqual(await runtime.stop(undefined, "implementation"), {
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       status: "stopped",
     });
     await until(() => scout()?.status === "stopped");
@@ -673,14 +761,14 @@ if (model === "haiku") {
 });
 
 test("A stopping child accepts no new work and ends stopped even when its turn settles", async () => {
-  const fixture = await fixtureRuntime(workerWithScout(), {});
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const ready = join(fixture.root, "ready");
   const attempts = join(fixture.root, "attempts");
   const executables = await installExecutables({
     claude: claudeFixture(`
 onPrompt(async () => {
   process.on("SIGTERM", async () => {
-    const created = await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect" });
+    const created = await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
     const asked = await mcp.call("subagent_ask", { prompt: "Which API?" });
     writeFileSync(${JSON.stringify(attempts)}, JSON.stringify([created, asked]));
     await result("finished on stop");
@@ -695,7 +783,9 @@ onPrompt(async () => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await until(() => existsSync(ready));
@@ -710,7 +800,9 @@ onPrompt(async () => {
     );
     assert.deepEqual(await stopped, {
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       status: "stopped",
       report: "finished on stop",
     });
@@ -734,32 +826,14 @@ onPrompt(async () => {
 });
 
 test("A stopped subtree accepts no work after the stop target is stopped", async () => {
-  const fixture = await fixtureRuntime(
-    `agents:
-${askingScoutProfiles}  lead:
-    description: Coordinate.
-    harness: claude
-    model: sonnet
-    thinking: medium
-    delegates: [scout]
-    system: Coordinate.
-  worker:
-    description: Implement.
-    harness: claude
-    model: opus
-    thinking: medium
-    delegates: [lead]
-    system: Implement.
-`,
-    {},
-  );
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const ready = join(fixture.root, "ready");
   const go = join(fixture.root, "go");
   const executables = await installExecutables({
     claude: claudeFixture(`
 onPrompt(async () => {
   if (model === "opus") {
-    void mcp.call("subagent_create", { id: "coordination", name: "lead", prompt: "Coordinate" }).catch(() => undefined);
+    void mcp.call("subagent_create", { id: "coordination", harness: "claude", model: "sonnet", thinking: "medium", prompt: "Coordinate" }).catch(() => undefined);
     return;
   }
   process.on("SIGTERM", async () => {
@@ -771,7 +845,7 @@ onPrompt(async () => {
     process.exit(0);
   });
   if (model === "sonnet") {
-    await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect" });
+    await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
     return;
   }
   writeFileSync(${JSON.stringify(ready)}, "");
@@ -782,13 +856,17 @@ onPrompt(async () => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await until(() => existsSync(ready));
     assert.deepEqual(await runtime.stop(undefined, "implementation"), {
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       status: "stopped",
     });
     await writeFile(go, "");
@@ -812,24 +890,8 @@ onPrompt(async () => {
   }
 });
 
-const askingWorker = `agents:
-  worker:
-    description: Implement.
-    harness: claude
-    model: opus
-    thinking: medium
-    delegates: [helper]
-    system: Ask when blocked.
-  helper:
-    description: Help.
-    harness: claude
-    model: haiku
-    thinking: medium
-    system: Help.
-`;
-
 test("A top-level question notifies the owner and waits for its message", async () => {
-  const fixture = await fixtureRuntime(askingWorker, {});
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({
     claude: claudeFixture(`
 onPrompt(async () => {
@@ -842,13 +904,17 @@ onPrompt(async () => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await assert.rejects(
       runtime.create({
         id: "implementation",
-        name: "worker",
+        harness: "claude",
+        model: "opus",
+        thinking: "medium",
         prompt: "Duplicate",
       }),
       /Duplicate directly owned subagent id/,
@@ -858,7 +924,9 @@ onPrompt(async () => {
     assert.deepEqual(waiting.runs, [
       {
         id: "implementation",
-        name: "worker",
+        harness: "claude",
+        model: "opus",
+        thinking: "medium",
         status: "waiting",
         question: "Which API?",
       },
@@ -878,10 +946,7 @@ onPrompt(async () => {
 });
 
 test("A nested question wakes the direct parent and resumes on its answer", async () => {
-  const fixture = await fixtureRuntime(
-    workerWithScout("claude", askingScoutProfiles),
-    {},
-  );
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const response = join(fixture.root, "response");
   const executables = await installExecutables({
     claude: claudeFixture(`
@@ -901,7 +966,7 @@ onPrompt(async (content) => {
     await result("Answered scout");
     return;
   }
-  const asked = await mcp.call("subagent_create", { id: "code", name: "scout", prompt: "Inspect" });
+  const asked = await mcp.call("subagent_create", { id: "code", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
   await result(asked.text);
 });
 `),
@@ -910,7 +975,9 @@ onPrompt(async (content) => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     const deadline = Date.now() + 3000;
@@ -927,7 +994,9 @@ onPrompt(async (content) => {
     );
     assert.deepEqual(JSON.parse(await readFile(response, "utf8")), {
       id: "code",
-      name: "scout",
+      harness: "claude",
+      model: "haiku",
+      thinking: "low",
       status: "running",
     });
     assert.match(finishedWorker?.report ?? "", /scout read runtime.ts/);
@@ -941,7 +1010,7 @@ onPrompt(async (content) => {
 test("A question abandoned by an exiting subagent is cleared and a later message resumes it", async () => {
   const abandonFile = { path: "" };
   const fixture = await fixtureRuntime(
-    askingWorker,
+    claudeCatalog,
     {},
     {
       onRootQuestion: async () => {
@@ -967,7 +1036,9 @@ onPrompt(async (content) => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await until(() => fixture.run("implementation")?.status === "idle");
@@ -995,7 +1066,7 @@ onPrompt(async (content) => {
 test("A failing root question handler rejects the pending question", async () => {
   const statuses: string[] = [];
   const fixture = await fixtureRuntime(
-    askingWorker,
+    claudeCatalog,
     {},
     {
       onUpdate: (runs) => {
@@ -1019,7 +1090,9 @@ onPrompt(async () => {
     const { runtime } = fixture;
     await runtime.create({
       id: "implementation",
-      name: "worker",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
       prompt: "Implement",
     });
     await until(() => fixture.run("implementation")?.status === "idle");
@@ -1041,7 +1114,7 @@ if (model === "haiku") {
   onPrompt(async () => undefined);
 } else {
   onPrompt(async () => {
-    await mcp.call("subagent_create", { id: "scout", name: "scout", prompt: "Inspect" });
+    await mcp.call("subagent_create", { id: "scout", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
     await result("delegated");
     if (process.env.OWNER_EXITS) setTimeout(() => process.exit(0), 50);
   });
@@ -1051,21 +1124,30 @@ if (model === "haiku") {
 const idlePiOwner = piFixture(`
 process.on("SIGTERM", () => process.exit(143));
 onPrompt(async () => {
-  await mcp.call("subagent_create", { id: "scout", name: "scout", prompt: "Inspect" });
+  await mcp.call("subagent_create", { id: "scout", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
   await write({ type: "agent_settled" });
 });
 `);
 
 for (const harness of ["claude", "pi"] as const) {
   test(`Stopping a settled ${harness} owner that waits for its child stops both`, async () => {
-    const fixture = await fixtureRuntime(workerWithScout(harness), {});
+    const fixture = await fixtureRuntime(
+      harness === "pi" ? mixedCatalog : claudeCatalog,
+      {},
+    );
     const executables = await installExecutables({
       claude: idleScout,
       ...(harness === "pi" ? { pi: idlePiOwner } : {}),
     });
     try {
       const { runtime } = fixture;
-      await runtime.create({ id: "owner", name: "worker", prompt: "Own" });
+      await runtime.create({
+        id: "owner",
+        harness,
+        model: harness === "pi" ? "openai/gpt-test" : "opus",
+        thinking: "medium",
+        prompt: "Own",
+      });
       await until(() =>
         runtime.list().some((run) => run.id === "scout" && run.pid > 0),
       );
@@ -1085,11 +1167,17 @@ for (const harness of ["claude", "pi"] as const) {
 
 test("A child still running when its owner exits is stopped", async () => {
   process.env.OWNER_EXITS = "1";
-  const fixture = await fixtureRuntime(workerWithScout(), {});
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({ claude: idleScout });
   try {
     const { runtime } = fixture;
-    await runtime.create({ id: "owner", name: "worker", prompt: "Own" });
+    await runtime.create({
+      id: "owner",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
+      prompt: "Own",
+    });
     await until(
       () =>
         runtime.list().length === 2 &&
@@ -1120,7 +1208,7 @@ test("A child still running when its owner exits is stopped", async () => {
 });
 
 test("A harness killed by a signal this runtime did not send fails with the signal", async () => {
-  const fixture = await fixtureRuntime(leafWorker("claude"), {});
+  const fixture = await fixtureRuntime(singleModelCatalog("claude"), {});
   const executables = await installExecutables({
     claude: claudeFixture(
       `onPrompt(() => process.kill(process.pid, "SIGKILL"));`,
@@ -1129,7 +1217,9 @@ test("A harness killed by a signal this runtime did not send fails with the sign
   try {
     await fixture.runtime.create({
       id: "worker",
-      name: "worker",
+      harness: "claude",
+      model: "haiku",
+      thinking: "medium",
       prompt: "Work",
     });
     await until(() => fixture.rootMessages.length > 0);
@@ -1144,10 +1234,7 @@ test("A harness killed by a signal this runtime did not send fails with the sign
 });
 
 test("An owner that ends its turn without answering is reminded of the question", async () => {
-  const fixture = await fixtureRuntime(
-    workerWithScout("claude", askingScoutProfiles),
-    {},
-  );
+  const fixture = await fixtureRuntime(claudeCatalog, {});
   const executables = await installExecutables({
     claude: claudeFixture(`
 let questions = 0;
@@ -1167,14 +1254,20 @@ onPrompt(async (content) => {
     await result("Waiting on scout");
     return;
   }
-  await mcp.call("subagent_create", { id: "scout", name: "scout", prompt: "Inspect" });
+  await mcp.call("subagent_create", { id: "scout", harness: "claude", model: "haiku", thinking: "low", prompt: "Inspect" });
   await result("Started scout");
 });
 `),
   });
   try {
     const { runtime } = fixture;
-    await runtime.create({ id: "owner", name: "worker", prompt: "Own" });
+    await runtime.create({
+      id: "owner",
+      harness: "claude",
+      model: "opus",
+      thinking: "medium",
+      prompt: "Own",
+    });
     await until(() => fixture.run("owner")?.endedAt !== undefined);
     const owner = fixture.run("owner");
     assert.equal(owner?.status, "idle", owner?.error);

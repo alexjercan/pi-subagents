@@ -81,10 +81,10 @@
                 message: async () => ({}),
                 wait: async () => [],
                 stop: async () => ({}),
-                list: async () => ({ kinds: [], runs: [] }),
+                list: async () => ({ models: [], runs: [] }),
                 ask: async () => "answer",
               });
-              const grant = host.grant("smoke", []);
+              const grant = host.grant("smoke");
               const { authorization } = grant.http();
               const client = new Client({ name: "smoke", version: "1" });
               await client.connect(new StreamableHTTPClientTransport(

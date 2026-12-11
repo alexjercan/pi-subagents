@@ -29,7 +29,7 @@ export interface DelegationGrant {
 
 export interface DelegationHost {
   url: string;
-  grant(callerRunId: string, agents: string[]): DelegationGrant;
+  grant(callerRunId: string): DelegationGrant;
   close(): Promise<void>;
 }
 
@@ -154,8 +154,8 @@ export async function createDelegationHost(
 
   return {
     url,
-    grant(callerRunId, agents) {
-      const grant: Grant = { callerRunId, agents: new Set(agents) };
+    grant(callerRunId) {
+      const grant: Grant = { callerRunId };
       const owned = new Set<McpServer>();
       const authorizations = new Set<string>();
       const create = () => {
