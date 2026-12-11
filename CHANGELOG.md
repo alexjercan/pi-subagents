@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
+### Added
+
+- Add the `agy` harness over ACP and a `worker-neon` profile for Gemini 4 Neon with high thinking. Active messages queue, idle runs resume the same conversation, and delegation uses scoped HTTP MCP.
+
+### Security
+
+- The `agy` harness runs in auto mode with permission prompts bypassed. It accepts but does not apply the YAML `tools` and `system` fields.
+
 ## [0.2.2] - 2026-12-09
 
 ### Changed
@@ -161,7 +171,8 @@ All notable changes to this project are documented in this file.
 - Add asynchronous nested subagent control and direct-owner messaging.
 - Add the live subagent tree with usage and activity reporting.
 
-[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/alexjercan/pi-subagents/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/alexjercan/pi-subagents/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/alexjercan/pi-subagents/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/alexjercan/pi-subagents/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/alexjercan/pi-subagents/compare/v0.1.11...v0.2.0
